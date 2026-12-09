@@ -4,13 +4,14 @@
 //! Effects (processes, dynamic libraries, audio devices) live here; the pure
 //! logic lives in `gentle_core::voice`. Voice is ON by default and disabled
 //! with `NOVA_VOICE=0`/`false`.
-// The public primitives are deliberately not wired into the UI until T5
-// (hotkey) and T7 (conversation loop); they are compiled and tested here.
+// The synthesis primitives stay unwired until T7 (conversation loop);
+// T5's push-to-talk hotkey now drives recording through `push_to_talk`.
 #![allow(dead_code)]
 
 pub mod espeak;
 pub mod kokoro;
 pub mod player;
+pub mod push_to_talk;
 pub mod stt;
 
 // Re-exports for T7 integration; a binary crate does not consume them yet.

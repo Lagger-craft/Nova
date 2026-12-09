@@ -84,6 +84,15 @@ webkit2gtk = "2.0"
 # Desktop apps an agent drives (`gentle-screen`): X11 window lists, captures
 # and XTEST input. The version GPUI already locks.
 x11rb = { version = "0.13", features = ["xtest"] }
+# SUPER+Z push-to-talk (T5): the app registers the system-wide hotkey via
+# the GlobalShortcuts portal (press + release), with an X11 grab as the
+# fallback. async-io instead of tokio: GPUI has no tokio runtime.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
+async-io = "2"
+futures-lite = "2"
+# The hotkey's dedicated portal connection (ashpd's shared one may already
+# be associated with an empty app id by other portal users in the process).
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 # Video theme backgrounds (`platform/video/linux.rs`): GStreamer decodes into
 # an appsink. 0.24 is the newest whose Rust floor (1.83) fits ours; it brings
 # its own glib (WebKitGTK's gtk 0.18 keeps glib 0.18).

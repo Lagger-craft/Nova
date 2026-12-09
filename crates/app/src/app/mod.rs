@@ -149,6 +149,9 @@ pub fn run(
         crate::shared::vim_keys::init(cx);
         crate::shared::command_key::init(cx);
         crate::features::backend::init(cx);
+        // SUPER+Z push-to-talk (T5): registers the system-wide hotkey on
+        // its own thread; a no-op when voice is off.
+        crate::features::voice::push_to_talk::init();
         workspace::last_tab::init(cx);
         workspace::tab_order::init(cx);
         crate::features::diagnostics::start(cx);

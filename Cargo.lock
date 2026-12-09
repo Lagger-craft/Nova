@@ -5084,7 +5084,9 @@ version = "0.1.35"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "ashpd",
  "async-channel",
+ "async-io",
  "base64 0.23.1",
  "block2 0.6.2",
  "core-foundation 0.10.1",
@@ -5095,6 +5097,7 @@ dependencies = [
  "embed-resource",
  "flate2",
  "fontdb",
+ "futures-lite",
  "gentle-core",
  "gpui-kit",
  "gpui-pre",
@@ -5139,6 +5142,7 @@ dependencies = [
  "windows 0.62.2",
  "wry",
  "x11rb",
+ "zbus",
  "zip",
 ]
 

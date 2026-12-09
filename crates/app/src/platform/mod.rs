@@ -10,6 +10,7 @@ pub mod desktop_entry;
 pub mod display;
 pub mod font_metadata;
 pub mod gsd;
+pub mod hotkey;
 pub mod icons;
 pub mod ides;
 pub mod instance;

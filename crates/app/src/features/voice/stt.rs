@@ -1,0 +1,367 @@
+//! Local speech-to-text (port of `ana/voice/stt.py`): 16 kHz mono S16 capture
+//! via `pw-record`/`arecord` and transcription via `voxtype transcribe`.
+//!
+//! The two-Enter REPL UX belongs to T7; this module exposes the primitives
+//! plus an explicit `Recorder::stop()` handle. Stopping sends SIGINT so the
+//! recorder finalizes its WAV header (ALSA), then reaps the child.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use gentle_core::voice::{ENV_MIC_DEVICE, VoiceError, config_from_env, wav_frame_count};
+use regex::Regex;
+
+use super::player::which;
+
+/// A running recording. Dropping it without `stop` leaves the recorder
+/// running on purpose: callers own the stop decision (T5's hotkey).
+pub struct Recorder {
+    child: Child,
+    recorder: String,
+    out: PathBuf,
+    limit: Duration,
+}
+
+impl Recorder {
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// Interrupt the recorder, wait up to 10 s for it to finalize the WAV,
+    /// then verify that a file was written.
+    pub fn stop(mut self) -> Result<PathBuf, VoiceError> {
+        interrupt(&mut self.child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut status_code = None;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    status_code = status.code();
+                    break;
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = self.child.kill();
+                        if let Ok(status) = self.child.wait() {
+                            status_code = status.code();
+                        }
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
+        }
+        if !self.out.is_file() {
+            return Err(VoiceError::recording_incomplete(
+                &self.recorder,
+                status_code.unwrap_or(-1),
+            ));
+        }
+        Ok(self.out)
+    }
+}
+
+#[cfg(unix)]
+fn interrupt(child: &mut Child) {
+    // arecord needs SIGINT (not SIGKILL) to finalize the WAV header.
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+}
+
+#[cfg(not(unix))]
+fn interrupt(child: &mut Child) {
+    let _ = child.kill();
+}
+
+fn is_alsa_named(source: &str) -> bool {
+    const PREFIXES: [&str; 6] = [
+        "hw:",
+        "plug:",
+        "sysdefault:",
+        "front:",
+        "surround:",
+        "phys:",
+    ];
+    PREFIXES.iter().any(|prefix| source.starts_with(prefix))
+        || matches!(source, "pulse" | "pipewire")
+}
+
+/// The exact recorder argv for a source, mirroring Ana's `_record_cmd`.
+/// PipeWire node names use `pw-record --target`; ALSA-style names use
+/// `arecord -D`. A 16 kHz mono S16 WAV is requested in both cases.
+pub fn recorder_argv(
+    out: &Path,
+    source: &str,
+    has_pw_record: bool,
+    has_arecord: bool,
+) -> Option<Vec<String>> {
+    let source = source.trim();
+    let name = out.display().to_string();
+    let pw = |target: Option<&str>| {
+        let mut argv = vec!["pw-record".to_owned()];
+        if let Some(target) = target {
+            argv.extend(["--target".to_owned(), target.to_owned()]);
+        }
+        argv.extend([
+            "--rate".to_owned(),
+            "16000".to_owned(),
+            "--channels".to_owned(),
+            "1".to_owned(),
+            name.clone(),
+        ]);
+        argv
+    };
+    let arecord = |device: Option<&str>| {
+        let mut argv = vec!["arecord".to_owned()];
+        if let Some(device) = device {
+            argv.extend(["-D".to_owned(), device.to_owned()]);
+        }
+        argv.extend([
+            "-f".to_owned(),
+            "S16_LE".to_owned(),
+            "-r".to_owned(),
+            "16000".to_owned(),
+            "-q".to_owned(),
+            name.clone(),
+        ]);
+        argv
+    };
+
+    if is_alsa_named(source) {
+        if has_arecord {
+            Some(arecord((source != "default").then_some(source)))
+        } else if has_pw_record {
+            Some(pw(Some(source)))
+        } else {
+            None
+        }
+    } else if has_pw_record {
+        Some(pw((!source.is_empty()).then_some(source)))
+    } else if has_arecord {
+        Some(arecord(None))
+    } else {
+        None
+    }
+}
+
+/// Capture source: `$NOVA_MIC_DEVICE`, else `pactl get-default-source`, else
+/// "default" (ALSA's default device).
+pub fn capture_source() -> String {
+    if let Some(env) = std::env::var(ENV_MIC_DEVICE)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        return env;
+    }
+    let output = Command::new("pactl")
+        .arg("get-default-source")
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    output
+        .and_then(|output| {
+            String::from_utf8(output.stdout)
+                .ok()
+                .map(|text| text.trim().to_owned())
+        })
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "default".to_owned())
+}
+
+/// Start a recording; call `Recorder::stop()` when the user releases the
+/// hotkey or the timeout fires.
+pub fn start_recording(out: &Path, max_seconds: Option<f32>) -> Result<Recorder, VoiceError> {
+    let config = config_from_env()?;
+    let limit = max_seconds.unwrap_or(config.max_seconds);
+    let source = capture_source();
+    let argv = recorder_argv(
+        out,
+        &source,
+        which("pw-record").is_some(),
+        which("arecord").is_some(),
+    )
+    .ok_or_else(VoiceError::no_recorder)?;
+    let recorder = argv[0].clone();
+    let child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .spawn()
+        .map_err(|err| VoiceError::recording_failed(&recorder, &err.to_string()))?;
+    Ok(Recorder {
+        child,
+        recorder,
+        out: out.to_path_buf(),
+        limit: Duration::from_secs_f32(limit.max(0.0)),
+    })
+}
+
+/// Default stop callback: sleep for the whole cap, then return false (the
+/// timeout branch). T7 supplies a real press/release callback instead.
+pub fn wait_for_limit(timeout: Duration) -> bool {
+    std::thread::sleep(timeout);
+    false
+}
+
+pub fn record_to_wav(
+    out: &Path,
+    max_seconds: Option<f32>,
+    stop: impl Fn(Duration) -> bool,
+) -> Result<PathBuf, VoiceError> {
+    let recorder = start_recording(out, max_seconds)?;
+    let _ = stop(recorder.limit());
+    recorder.stop()
+}
+
+/// Last non-empty stdout line with ANSI colour codes removed: voxtype prints
+/// progress logs around the transcript.
+pub fn last_stdout_line(text: &str) -> String {
+    static ANSI: OnceLock<Regex> = OnceLock::new();
+    let clean = ANSI
+        .get_or_init(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap())
+        .replace_all(text, "");
+    clean
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Transcribe with an explicit binary (test seam). A zero-frame WAV returns
+/// "" without spawning voxtype; a failing exit status becomes `VoiceError`
+/// with voxtype's final stderr line.
+pub fn transcribe_with(wav: &Path, binary: &Path) -> Result<String, VoiceError> {
+    if let Ok(bytes) = std::fs::read(wav)
+        && wav_frame_count(&bytes) == Some(0)
+    {
+        return Ok(String::new());
+    }
+    let output = Command::new(binary)
+        .arg("transcribe")
+        .arg(wav)
+        .output()
+        .map_err(|err| VoiceError::new(format!("voxtype transcribe failed ({err})")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.lines().map(str::trim).rfind(|line| !line.is_empty());
+        return Err(VoiceError::voxtype_failed(
+            output.status.code().unwrap_or(-1),
+            detail,
+        ));
+    }
+    Ok(last_stdout_line(&String::from_utf8_lossy(&output.stdout)))
+}
+
+pub fn transcribe(wav: &Path) -> Result<String, VoiceError> {
+    let binary = which("voxtype").ok_or_else(VoiceError::voxtype_missing)?;
+    transcribe_with(wav, &binary)
+}
+
+/// Compose recording and transcription. On `NOVA_VOICE=0`/`false` this is a
+/// no-op, matching the opt-out contract.
+pub fn record_and_transcribe(out: &Path, max_seconds: Option<f32>) -> Result<String, VoiceError> {
+    let config = config_from_env()?;
+    if !config.enabled {
+        return Ok(String::new());
+    }
+    let wav = record_to_wav(out, max_seconds, wait_for_limit)?;
+    transcribe(&wav)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voxtype_failure_becomes_voice_error() {
+        let binary = Path::new("/usr/bin/voxtype");
+        if !binary.exists() {
+            return;
+        }
+        let err = transcribe_with(Path::new("/tmp/nova-definitely-missing.wav"), binary)
+            .expect_err("a missing file must fail");
+        assert!(
+            err.message().contains("voxtype transcribe failed (exit 1)"),
+            "{err}"
+        );
+        assert!(err.message().contains("No such file or directory"), "{err}");
+    }
+
+    #[test]
+    fn last_stdout_line_strips_ansi_and_blank_lines() {
+        assert_eq!(
+            last_stdout_line("Cargando...\n\u{1b}[32m Hola mundo \u{1b}[0m\n\n"),
+            "Hola mundo"
+        );
+        assert_eq!(last_stdout_line("\n\n"), "");
+    }
+
+    #[test]
+    fn transcribe_takes_last_stdout_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-voxtype");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'cargando\\n\\033[32m hola mundo \\033[0m\\n\\n'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            transcribe_with(Path::new("/tmp/any.wav"), &script).unwrap(),
+            "hola mundo"
+        );
+    }
+
+    #[test]
+    fn recorder_argv_matches_pipewire_and_alsa_paths() {
+        let out = Path::new("/tmp/take.wav");
+        assert_eq!(
+            recorder_argv(out, "alsa_input.usb-mic.mono-fallback", true, true),
+            Some(vec![
+                "pw-record".into(),
+                "--target".into(),
+                "alsa_input.usb-mic.mono-fallback".into(),
+                "--rate".into(),
+                "16000".into(),
+                "--channels".into(),
+                "1".into(),
+                "/tmp/take.wav".into(),
+            ])
+        );
+        assert_eq!(
+            recorder_argv(out, "default", false, true),
+            Some(vec![
+                "arecord".into(),
+                "-f".into(),
+                "S16_LE".into(),
+                "-r".into(),
+                "16000".into(),
+                "-q".into(),
+                "/tmp/take.wav".into(),
+            ])
+        );
+        assert_eq!(
+            recorder_argv(out, "hw:0", true, true),
+            Some(vec![
+                "arecord".into(),
+                "-D".into(),
+                "hw:0".into(),
+                "-f".into(),
+                "S16_LE".into(),
+                "-r".into(),
+                "16000".into(),
+                "-q".into(),
+                "/tmp/take.wav".into(),
+            ])
+        );
+        assert_eq!(recorder_argv(out, "default", false, false), None);
+    }
+}

@@ -33,6 +33,7 @@ pub mod terminal;
 pub mod tower;
 pub mod updates;
 pub mod usage;
+pub mod voice;
 pub mod welcome;
 pub mod workspace;
 pub mod workspaces;

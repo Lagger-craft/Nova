@@ -27,7 +27,7 @@
 //!   question `id`. The first answer wins, from any client.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
 //!   folder `cwd`; the host answers `opened` with the device's `id`. The
-//!   host (`gentle-shell-server`) starts an agent there. A client on its
+//!   host (`nova-server`) starts an agent there. A client on its
 //!   own machine (its local endpoint) may add
 //!   `"launch":{"env":[["GENTLE_UI_MODE","full"]],"systemPrompt":"…","extensions":["…"],"path":["…"]}`
 //!   ([`Launch`]: variables from [`LAUNCH_ENV`] only, never others; the

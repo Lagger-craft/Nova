@@ -127,17 +127,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo --config packaging/windows/cargo-config.toml build --profile dist --locked -p gentle-shell-gpui -p gentle-shell-server --target "${{ matrix.target }}"
+          cargo --config packaging/windows/cargo-config.toml build --profile dist --locked -p nova -p nova-server --target "${{ matrix.target }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = "target/${{ matrix.target }}/dist/gentle-shell-gpui.exe"
-          $server = "target/${{ matrix.target }}/dist/gentle-shell-server.exe"
+          $exe = "target/${{ matrix.target }}/dist/nova.exe"
+          $server = "target/${{ matrix.target }}/dist/nova-server.exe"
           & ./packaging/windows/check-runtime.ps1 -Exe $exe
           & ./packaging/windows/check-runtime.ps1 -Exe $server
           New-Item -ItemType Directory -Force dist | Out-Null
           # The zip is what the in-app updater downloads: the app and the
           # server its agents run in, side by side.
           Compress-Archive -Force -Path $exe, $server `
-            -DestinationPath "dist/gentle-shell-gpui-$env:VERSION-windows-x86_64.zip"
+            -DestinationPath "dist/nova-$env:VERSION-windows-x86_64.zip"
           # The installer is what people download (per-user, no admin).
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -158,12 +158,12 @@ jobs:
         with:
           name: asset-${{ matrix.target }}
           path: |
-            dist/gentle-shell-gpui-${{ env.VERSION }}-*.zip
-            dist/gentle-shell-gpui-${{ env.VERSION }}-*.dmg
-            dist/gentle-shell-gpui-${{ env.VERSION }}-*.tar.gz
-            dist/gentle-shell-gpui-${{ env.VERSION }}-*-setup.exe
-            dist/gentle-shell-server-${{ env.VERSION }}-*.tar.gz
-            dist/gentle-shell-server-${{ env.VERSION }}-*.zip
+            dist/nova-${{ env.VERSION }}-*.zip
+            dist/nova-${{ env.VERSION }}-*.dmg
+            dist/nova-${{ env.VERSION }}-*.tar.gz
+            dist/nova-${{ env.VERSION }}-*-setup.exe
+            dist/nova-server-${{ env.VERSION }}-*.tar.gz
+            dist/nova-server-${{ env.VERSION }}-*.zip
           if-no-files-found: error
 
   # The headless server for Linux: static musl binaries, which run on any
@@ -197,14 +197,14 @@ jobs:
       - name: Package Linux server
         run: |
           packaging/server/package.sh "${{ matrix.target }}" "$VERSION"
-          binary="target/${{ matrix.target }}/dist/gentle-shell-server"
+          binary="target/${{ matrix.target }}/dist/nova-server"
           file "$binary"
           file "$binary" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$binary is not static"; exit 1; }
           "$binary" version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-server-${{ matrix.target }}
-          path: dist/gentle-shell-server-${{ env.VERSION }}-*.tar.gz
+          path: dist/nova-server-${{ env.VERSION }}-*.tar.gz
           if-no-files-found: error
 
   release:
@@ -231,18 +231,18 @@ jobs:
         working-directory: dist
         run: |
           expected=(
-            "gentle-shell-gpui-$VERSION-macos-aarch64.zip"
-            "gentle-shell-gpui-$VERSION-macos-aarch64.dmg"
-            "gentle-shell-gpui-$VERSION-macos-x86_64.zip"
-            "gentle-shell-gpui-$VERSION-macos-x86_64.dmg"
-            "gentle-shell-gpui-$VERSION-windows-x86_64.zip"
-            "gentle-shell-gpui-$VERSION-windows-x86_64-setup.exe"
-            "gentle-shell-gpui-$VERSION-linux-x86_64.tar.gz"
-            "gentle-shell-server-$VERSION-linux-x86_64.tar.gz"
-            "gentle-shell-server-$VERSION-linux-aarch64.tar.gz"
-            "gentle-shell-server-$VERSION-macos-x86_64.tar.gz"
-            "gentle-shell-server-$VERSION-macos-aarch64.tar.gz"
-            "gentle-shell-server-$VERSION-windows-x86_64.zip"
+            "nova-$VERSION-macos-aarch64.zip"
+            "nova-$VERSION-macos-aarch64.dmg"
+            "nova-$VERSION-macos-x86_64.zip"
+            "nova-$VERSION-macos-x86_64.dmg"
+            "nova-$VERSION-windows-x86_64.zip"
+            "nova-$VERSION-windows-x86_64-setup.exe"
+            "nova-$VERSION-linux-x86_64.tar.gz"
+            "nova-server-$VERSION-linux-x86_64.tar.gz"
+            "nova-server-$VERSION-linux-aarch64.tar.gz"
+            "nova-server-$VERSION-macos-x86_64.tar.gz"
+            "nova-server-$VERSION-macos-aarch64.tar.gz"
+            "nova-server-$VERSION-windows-x86_64.zip"
             "install.sh"
             "install.ps1"
           )
@@ -268,6 +268,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "Gentle Shell $VERSION" \
+            --title "Nova $VERSION" \
             --generate-notes \
             "${flags[@]}"

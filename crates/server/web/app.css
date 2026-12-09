@@ -1,4 +1,4 @@
-/* Gentle Shell on the phone. Tokens: design/system.md (Gentleman-Cute).
+/* Nova on the phone. Tokens: design/system.md (Gentleman-Cute).
    --error is the theme's own `error` color (crates/app/themes/Gentleman-Cute.json),
    which system.md doesn't list; it marks a session that stopped with an error. */
 :root {

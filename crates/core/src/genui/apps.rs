@@ -590,7 +590,7 @@ mod tests {
 
     fn bridge() -> Bridge {
         Bridge::new(
-            "gentle-shell-gpui",
+            "nova",
             "1.0.0",
             capabilities(json!({})),
             json!({ "theme": "dark", "displayMode": "inline" }),
@@ -629,7 +629,7 @@ mod tests {
         let result = &step.post[0]["result"];
         assert_eq!(step.post[0]["id"], "a");
         assert_eq!(result["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(result["hostInfo"]["name"], "gentle-shell-gpui");
+        assert_eq!(result["hostInfo"]["name"], "nova");
         assert_eq!(result["hostContext"]["theme"], "dark");
         assert!(result["hostCapabilities"]["openLinks"].is_object());
         assert!(result["hostCapabilities"].get("serverTools").is_none());
@@ -846,7 +846,7 @@ mod tests {
             font_mono: "Menlo, monospace",
             rem: 16.,
         };
-        let context = host_context(&palette, 640.4, 900., Some("es-AR"), "gentle-shell-gpui/1");
+        let context = host_context(&palette, 640.4, 900., Some("es-AR"), "nova/1");
         let vars = &context["styles"]["variables"];
         assert_eq!(context["theme"], "dark");
         assert_eq!(vars["--color-background-primary"], "#111111");

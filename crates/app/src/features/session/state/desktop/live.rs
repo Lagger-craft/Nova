@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! GENTLE_SHELL_LIVE_LAUNCHER=.../bin/gentle-shell.mjs \
-//!   cargo test -p gentle-shell-gpui --locked live_review_changes -- --ignored --nocapture
+//!   cargo test -p nova --locked live_review_changes -- --ignored --nocapture
 //! ```
 //!
 //! The review round needs the `gentle-ai` binary the launcher resolves (on a

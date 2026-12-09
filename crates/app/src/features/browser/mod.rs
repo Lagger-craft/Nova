@@ -487,7 +487,7 @@ pub fn set_card_layout(layout: CardLayout, save: bool, cx: &mut App) {
         && let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, LAYOUT_KEY, layout.to_json())
     {
-        eprintln!("gentle-shell-gpui: could not save the browser card's layout: {err}");
+        eprintln!("nova: could not save the browser card's layout: {err}");
     }
 }
 
@@ -566,7 +566,7 @@ fn add_named_profile(name: &str, cx: &mut App) {
         && let Err(err) =
             crate::shared::themes::write_key(&path, PROFILES_KEY, serde_json::json!(names))
     {
-        eprintln!("gentle-shell-gpui: could not save the browser profiles: {err}");
+        eprintln!("nova: could not save the browser profiles: {err}");
     }
     cx.set_global(NamedProfiles(names));
 }

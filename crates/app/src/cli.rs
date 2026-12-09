@@ -1,9 +1,9 @@
-//! Command line: `gentle-shell-gpui [FOLDER] [--cwd] [-p|--prompt TEXT]
+//! Command line: `nova [FOLDER] [--cwd] [-p|--prompt TEXT]
 //! [--open-url URL] [--diagnostics]`.
 
 use std::path::{Path, PathBuf};
 
-/// `gentle-shell-gpui [FOLDER] [--cwd] [-p|--prompt TEXT]`
+/// `nova [FOLDER] [--cwd] [-p|--prompt TEXT]`
 pub struct Cli {
     pub folder: Option<PathBuf>,
     /// `--cwd`: without `FOLDER`, open the folder the app was launched in

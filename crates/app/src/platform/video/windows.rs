@@ -216,10 +216,7 @@ fn run(
     let _ = opened.send(Ok(decoder.layout.out));
     drop(opened);
     if let Err(error) = decoder.play(shared, ready) {
-        eprintln!(
-            "gentle-shell-gpui: video {} stopped: {error}",
-            path.display()
-        );
+        eprintln!("nova: video {} stopped: {error}", path.display());
     }
 }
 

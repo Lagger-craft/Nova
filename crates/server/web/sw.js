@@ -74,7 +74,7 @@ self.addEventListener('push', (event) => {
   try {
     data = event.data ? event.data.json() : {};
   } catch {
-    data = { title: 'Gentle Shell', body: event.data?.text() || '' };
+    data = { title: 'Nova', body: event.data?.text() || '' };
   }
   event.waitUntil((async () => {
     // Someone reading that session right now needs no notification.
@@ -84,7 +84,7 @@ self.addEventListener('push', (event) => {
       if (windows.some((w) => w.focused && w.visibilityState === 'visible' && w.url === url)) return;
     }
     const tag = data.machine && data.session ? `${data.machine}\n${data.session}` : 'gentle-shell';
-    await self.registration.showNotification(data.title || 'Gentle Shell', {
+    await self.registration.showNotification(data.title || 'Nova', {
       body: data.body || '',
       tag,
       renotify: data.state === 'waiting',
@@ -116,7 +116,7 @@ self.addEventListener('notificationclick', (event) => {
       } catch {
         failed = 'the host could not be reached';
       }
-      await self.registration.showNotification(data.title || 'Gentle Shell', {
+      await self.registration.showNotification(data.title || 'Nova', {
         body: failed ? `Not answered: ${failed}. Open it to answer.` : event.action === 'approve' ? 'Approved' : 'Denied',
         tag: `${data.machine}\n${data.session}`,
         icon: new URL('icon-192.png', scope).href,

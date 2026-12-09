@@ -174,7 +174,7 @@ pub fn run(
             window_min_size: Some(size(px(720.), px(480.))),
             window_background: crate::shared::themes::window_background(),
             titlebar: Some(TitlebarOptions {
-                title: Some("Gentle Shell".into()),
+                title: Some("Nova".into()),
                 appears_transparent: true,
                 // Centered in the 36 px title bar (workspace.rs).
                 traffic_light_position: Some(point(px(14.), px(11.))),
@@ -216,7 +216,7 @@ pub fn run(
                 })
             })
         })
-        .expect("failed to open the Gentle Shell window");
+        .expect("failed to open the Nova window");
         let workspace = built.expect("open_window ran its build closure");
         // ⌘Q / Ctrl+Q and the menu's Quit ask first too. A key's action
         // arrives while the window is busy dispatching it: ask after.
@@ -685,7 +685,7 @@ const TERMINAL_KEEPS: [&str; 26] = [
 /// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
     let menu = Menu {
-        name: "Gentle Shell".into(),
+        name: "Nova".into(),
         items: vec![
             MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
             MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),

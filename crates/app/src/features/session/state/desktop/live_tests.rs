@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! GENTLE_SHELL_LIVE_LAUNCHER=/tmp/gs-upstream/bin/gentle-shell.mjs \
-//!   cargo test -p gentle-shell-gpui --locked desktop_slices_live -- --ignored --nocapture
+//!   cargo test -p nova --locked desktop_slices_live -- --ignored --nocapture
 //! ```
 //!
 //! Against Gentle Shell `main` it follows a real job's output to its end,

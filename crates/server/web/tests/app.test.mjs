@@ -184,8 +184,8 @@ test('toolLine gives each tool call one short line: name, subject and result', (
     { name: 'Read', subject: 'main.rs', result: { text: 'Read 2 lines' } },
   );
   assert.deepEqual(
-    toolLine({ kind: 'tool', name: 'bash', status: 'failed', output: 'boom\nexited with code 1', args: { command: '  cargo test -p gentle-shell-server\n&& echo done' } }),
-    { name: 'Bash', subject: 'cargo test -p gentle-shell-server', result: { text: 'Exit code 1', tone: 'bad' } },
+    toolLine({ kind: 'tool', name: 'bash', status: 'failed', output: 'boom\nexited with code 1', args: { command: '  cargo test -p nova-server\n&& echo done' } }),
+    { name: 'Bash', subject: 'cargo test -p nova-server', result: { text: 'Exit code 1', tone: 'bad' } },
   );
   const prompt = 'Spec: odd/tasks/remote-server-stack-help.md, T39\nRead the document until `## Log`';
   const started = 'Started gentle-ai-worker in the background as task t_1.\nUse subagent_wait.';

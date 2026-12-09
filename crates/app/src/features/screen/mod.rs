@@ -1,6 +1,6 @@
 //! `gentle-screen`: agents launching desktop apps, looking at their windows
 //! and using them, as `gentle-browser` does for pages. The shim runs
-//! `gentle-shell-gpui --screen …`; this process does the work through the
+//! `nova --screen …`; this process does the work through the
 //! OS (no running app needed) and prints a JSON answer. The ops and their
 //! rules are `gentle_core::screen`; `cli` runs them; `native` is the OS:
 //!

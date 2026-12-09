@@ -224,19 +224,19 @@ mod tests {
         let name = |os, arch| asset_name("1.2.3", os, arch);
         assert_eq!(
             name("macos", "aarch64").as_deref(),
-            Some("gentle-shell-gpui-1.2.3-macos-aarch64.zip")
+            Some("nova-1.2.3-macos-aarch64.zip")
         );
         assert_eq!(
             name("macos", "x86_64").as_deref(),
-            Some("gentle-shell-gpui-1.2.3-macos-x86_64.zip")
+            Some("nova-1.2.3-macos-x86_64.zip")
         );
         assert_eq!(
             name("windows", "x86_64").as_deref(),
-            Some("gentle-shell-gpui-1.2.3-windows-x86_64.zip")
+            Some("nova-1.2.3-windows-x86_64.zip")
         );
         assert_eq!(
             name("linux", "x86_64").as_deref(),
-            Some("gentle-shell-gpui-1.2.3-linux-x86_64.tar.gz")
+            Some("nova-1.2.3-linux-x86_64.tar.gz")
         );
         assert_eq!(name("linux", "aarch64"), None);
         assert_eq!(name("windows", "aarch64"), None);
@@ -264,12 +264,12 @@ mod tests {
         let a = "a".repeat(64);
         let b = "B".repeat(64);
         let text = format!(
-            "{a}  gentle-shell-gpui-0.2.0-macos-aarch64.zip\n{b} *gentle-shell-gpui-0.2.0-windows-x86_64.zip\n\nnot a line\nabc  short.zip\n"
+            "{a}  nova-0.2.0-macos-aarch64.zip\n{b} *nova-0.2.0-windows-x86_64.zip\n\nnot a line\nabc  short.zip\n"
         );
         let sums = parse_sums(&text);
         assert_eq!(sums.len(), 2);
         assert_eq!(
-            expected_digest(&text, "gentle-shell-gpui-0.2.0-windows-x86_64.zip"),
+            expected_digest(&text, "nova-0.2.0-windows-x86_64.zip"),
             Some("b".repeat(64))
         );
         assert_eq!(expected_digest(&text, "short.zip"), None);

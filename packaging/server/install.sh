@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs gentle-shell-server, the headless Gentle Shell server, on Linux
+# Installs nova-server, the headless Nova server, on Linux
 # (any distribution: the binary is static) or macOS, from the project's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
 #
@@ -10,7 +10,7 @@
 #   --version X.Y.Z  install that release (default: the latest)
 #   --prefix DIR     install into DIR (default: ~/.local/bin)
 #   --system         install into /usr/local/bin (uses sudo when needed)
-#   --service        then run `gentle-shell-server install`, which starts it
+#   --service        then run `nova-server install`, which starts it
 #                    with the machine (systemd) or the session (launchd);
 #                    arguments after `--` go to it (e.g. --tailnet)
 #   --dry-run        print what would run, change nothing
@@ -26,7 +26,7 @@ service=0
 dry_run=0
 
 say() { printf '%s\n' "$*"; }
-fail() { printf 'gentle-shell-server install: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'nova-server install: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
     *) fail "unknown option $1 (see --help)" ;;
   esac
 done
-# What is left goes to `gentle-shell-server install`.
+# What is left goes to `nova-server install`.
 
 run() {
   if [ "$dry_run" -eq 1 ]; then
@@ -96,10 +96,10 @@ if [ -z "$version" ]; then
 fi
 
 base="${GENTLE_SHELL_SERVER_BASE_URL:-https://github.com/$repo/releases/download/v$version}"
-asset="gentle-shell-server-$version-$os-$arch.tar.gz"
-say "gentle-shell-server $version for $os/$arch into $prefix"
+asset="nova-server-$version-$os-$arch.tar.gz"
+say "nova-server $version for $os/$arch into $prefix"
 
-tmp="$(mktemp -d 2>/dev/null || mktemp -d -t gentle-shell-server)"
+tmp="$(mktemp -d 2>/dev/null || mktemp -d -t nova-server)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$base/$asset" "$tmp/$asset" || fail "could not download $base/$asset"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
@@ -108,8 +108,8 @@ expected="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$t
 actual="$(sha256 "$tmp/$asset")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $asset (expected $expected, got $actual)"
 tar -xzf "$tmp/$asset" -C "$tmp"
-binary="$tmp/gentle-shell-server-$version/gentle-shell-server"
-[ -x "$binary" ] || fail "the archive holds no gentle-shell-server"
+binary="$tmp/nova-server-$version/nova-server"
+[ -x "$binary" ] || fail "the archive holds no nova-server"
 
 # The folder, or the nearest one above it that exists, must be writable;
 # otherwise sudo (root needs none).
@@ -124,15 +124,15 @@ if [ ! -w "$existing" ] && [ "$(id -u)" -ne 0 ]; then
 fi
 run $sudo mkdir -p "$prefix"
 # Through a temporary name: a server running the old binary keeps it.
-run $sudo cp "$binary" "$prefix/.gentle-shell-server.new"
-run $sudo chmod 755 "$prefix/.gentle-shell-server.new"
-run $sudo mv -f "$prefix/.gentle-shell-server.new" "$prefix/gentle-shell-server"
-installed="$prefix/gentle-shell-server"
+run $sudo cp "$binary" "$prefix/.nova-server.new"
+run $sudo chmod 755 "$prefix/.nova-server.new"
+run $sudo mv -f "$prefix/.nova-server.new" "$prefix/nova-server"
+installed="$prefix/nova-server"
 [ "$dry_run" -eq 1 ] || say "installed $("$installed" version)"
 
 case ":${PATH:-}:" in
   *":$prefix:"*) ;;
-  *) say "note: $prefix is not on your PATH; Gentle Shell Desktop finds it in ~/.local/bin over SSH anyway" ;;
+  *) say "note: $prefix is not on your PATH; Nova Desktop finds it in ~/.local/bin over SSH anyway" ;;
 esac
 if ! command -v gentle-shell >/dev/null 2>&1 && [ ! -x "${HOME:-}/.gentle-shell/bin/gentle-shell" ]; then
   say "note: Gentle Shell itself (gentle-shell) was not found here; the server starts it for each session."
@@ -142,6 +142,6 @@ fi
 if [ "$service" -eq 1 ]; then
   run "$installed" install "$@"
 elif [ "$dry_run" -eq 0 ]; then
-  say "Next: '$installed install' starts it with this machine; or connect from Gentle Shell Desktop"
+  say "Next: '$installed install' starts it with this machine; or connect from Nova Desktop"
   say "with ssh://$(id -un 2>/dev/null || echo user)@$(hostname 2>/dev/null || echo this-host), which starts it on demand."
 fi

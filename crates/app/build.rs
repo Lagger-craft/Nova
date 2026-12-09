@@ -10,7 +10,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
-        println!("cargo:rustc-link-arg-bin=gentle-shell-gpui=/STACK:8388608");
+        println!("cargo:rustc-link-arg-bin=nova=/STACK:8388608");
     }
     #[cfg(windows)]
     {
@@ -58,12 +58,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Gentle Shell"
-      VALUE "FileDescription", "Gentle Shell"
+      VALUE "CompanyName", "Nova"
+      VALUE "FileDescription", "Nova"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "gentle-shell-gpui"
-      VALUE "OriginalFilename", "gentle-shell-gpui.exe"
-      VALUE "ProductName", "Gentle Shell"
+      VALUE "InternalName", "nova"
+      VALUE "OriginalFilename", "nova.exe"
+      VALUE "ProductName", "Nova"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
     END
@@ -75,7 +75,7 @@ BEGIN
 END
 "#
     );
-    let path = PathBuf::from(env("OUT_DIR")).join("gentle-shell-gpui.rc");
+    let path = PathBuf::from(env("OUT_DIR")).join("nova.rc");
     std::fs::write(&path, rc).expect("writing the resource script");
     embed_resource::compile(&path, embed_resource::NONE)
         .manifest_optional()

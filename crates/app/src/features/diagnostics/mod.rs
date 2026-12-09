@@ -443,7 +443,7 @@ fn now_ms() -> u64 {
 /// newest recording. Returns the exit code.
 pub fn print_report(file: Option<PathBuf>) -> i32 {
     let Some(file) = file.or_else(latest) else {
-        eprintln!("gentle-shell-gpui: no diagnostics recording found");
+        eprintln!("nova: no diagnostics recording found");
         return 1;
     };
     match std::fs::read_to_string(&file) {
@@ -453,7 +453,7 @@ pub fn print_report(file: Option<PathBuf>) -> i32 {
             0
         }
         Err(error) => {
-            eprintln!("gentle-shell-gpui: {}: {error}", file.display());
+            eprintln!("nova: {}: {error}", file.display());
             1
         }
     }

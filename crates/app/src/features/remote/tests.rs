@@ -128,11 +128,7 @@ fn the_host_shows_what_this_machines_server_says(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let remote = get(cx).unwrap();
         assert_eq!(remote.listening(), None);
-        assert!(
-            remote
-                .error()
-                .is_some_and(|e| e.contains("gentle-shell-server"))
-        );
+        assert!(remote.error().is_some_and(|e| e.contains("nova-server")));
     });
 
     assert!(hear(hosting(&on(port), None), cx));
@@ -200,12 +196,7 @@ fn the_notification_channels_and_the_last_test_show_as_the_server_says(cx: &mut 
     cx.update(|cx| {
         let (channel, outcome) = get(cx).unwrap().notify_test().cloned().unwrap();
         assert_eq!(channel, wire::NotifyChannel::Ntfy);
-        assert!(
-            outcome
-                .unwrap()
-                .unwrap_err()
-                .contains("gentle-shell-server")
-        );
+        assert!(outcome.unwrap().unwrap_err().contains("nova-server"));
     });
     let failed = Err("ntfy answered 403: forbidden".to_string());
     assert!(hear(
@@ -302,7 +293,7 @@ fn a_device_asking_to_pair_shows_with_its_code_until_answered(cx: &mut TestAppCo
             get(cx)
                 .unwrap()
                 .devices_error()
-                .is_some_and(|e| e.contains("gentle-shell-server")),
+                .is_some_and(|e| e.contains("nova-server")),
         )
     });
 

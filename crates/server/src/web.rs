@@ -898,7 +898,8 @@ fn push_change(auth: &Auth, request: &Request) -> Answer {
         return Ok(json!({"ok": true}));
     }
     if let Some(endpoint) = body["test"].as_str() {
-        let message = json!({"title": "Gentle Shell", "body": "Notifications work on this phone.", "state": "test"});
+        let message =
+            json!({"title": "Nova", "body": "Notifications work on this phone.", "state": "test"});
         return match push.send_to(endpoint, &message) {
             Ok(()) => Ok(json!({"ok": true})),
             Err(why) => Err((502, why)),

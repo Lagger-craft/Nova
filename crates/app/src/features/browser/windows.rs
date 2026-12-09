@@ -287,7 +287,7 @@ impl NativeView {
             )
         };
         if let Err(error) = started {
-            eprintln!("gentle-shell-gpui: CapturePreview failed: {error}");
+            eprintln!("nova: CapturePreview failed: {error}");
         }
     }
 

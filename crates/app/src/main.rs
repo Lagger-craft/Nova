@@ -69,7 +69,7 @@ fn main() {
     if let Some(url) = url.as_deref()
         && (url.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")))
     {
-        eprintln!("gentle-shell-gpui: --open-url expects an http(s) URL");
+        eprintln!("nova: --open-url expects an http(s) URL");
         std::process::exit(2);
     }
     // Only one app per user: a second launch hands its request over and exits.
@@ -88,7 +88,7 @@ fn main() {
         instance::Role::Forwarded => {
             if shared::diagnostics::requested_at_launch() {
                 eprintln!(
-                    "gentle-shell-gpui: already running, so this launch records nothing; \
+                    "nova: already running, so this launch records nothing; \
                      quit the app and launch it again to record diagnostics"
                 );
             }
@@ -141,13 +141,13 @@ fn main() {
     match pi_rpc::adopt_standalone_config() {
         Ok(copied) if !copied.is_empty() => {
             eprintln!(
-                "Copied {} Gentle Shell settings to its new config folder",
+                "Copied {} Nova settings to its new config folder",
                 copied.len()
             )
         }
         Ok(_) => {}
         Err(error) => {
-            eprintln!("Could not copy Gentle Shell's settings to its new folder: {error}")
+            eprintln!("Could not copy Nova's settings to its new folder: {error}")
         }
     }
     app::run(folder, prompt, url, requests);

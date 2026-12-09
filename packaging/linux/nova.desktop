@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Gentle Shell
+Name=Nova
 GenericName=AI Coding Shell
 Comment=Desktop front-end for Gentle Shell
-Exec=gentle-shell-gpui %f
-Icon=gentle-shell-gpui
+Exec=nova %f
+Icon=nova
 Terminal=false
 Categories=Development;IDE;
 Keywords=terminal;ai;agent;shell;

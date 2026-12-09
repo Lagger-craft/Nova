@@ -1,4 +1,4 @@
-// Gentle Shell GPUI: the `browser` tool. Agents drive pages in the app's own
+// Nova: the `browser` tool. Agents drive pages in the app's own
 // browser (the floating cards the user watches) through `gentle-browser`,
 // the app's command; a screenshot comes back as an image the conversation
 // shows. Written by the app; edits here are overwritten.

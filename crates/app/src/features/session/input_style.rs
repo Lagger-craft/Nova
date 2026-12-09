@@ -41,6 +41,6 @@ pub fn set_style(style: InputStyle, cx: &mut App) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, SETTINGS_KEY, style.to_json())
     {
-        eprintln!("gentle-shell-gpui: could not save the input style: {err}");
+        eprintln!("nova: could not save the input style: {err}");
     }
 }

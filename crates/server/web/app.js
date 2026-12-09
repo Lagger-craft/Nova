@@ -1,4 +1,4 @@
-// Gentle Shell on the phone: the host's sessions across every machine, by
+// Nova on the phone: the host's sessions across every machine, by
 // state; a session's conversation; and new sessions. It speaks the host
 // server's HTTP API: Server-Sent Events in (api/events, api/session) and JSON
 // POSTs out (api/command, api/answer, api/open), plus api/browse.
@@ -438,7 +438,7 @@ function inbox() {
     if (state.machines.length === 0) {
       refill(list, h('div', { class: 'empty' },
         h('h2', {}, 'No machines yet'),
-        h('p', {}, 'Add machines in Gentle Shell on a computer, in Settings › Remote access, then make one of them the host.')));
+        h('p', {}, 'Add machines in Nova on a computer, in Settings › Remote access, then make one of them the host.')));
       return;
     }
     const sections = [];
@@ -1327,7 +1327,7 @@ function conversation(machineId, sessionId) {
     const name = session?.title?.trim() || basename(session?.cwd) || 'Session';
     title.textContent = name;
     title.title = name;
-    document.title = `${name} · Gentle Shell`;
+    document.title = `${name} · Nova`;
     where.textContent = [machine?.name, session?.cwd, c.model].filter(Boolean).join(' · ');
   }
 
@@ -1736,7 +1736,7 @@ function conversation(machineId, sessionId) {
           class: `opt compact${name === list.active ? ' on' : ''}`, type: 'button',
           onclick: () => apply(name).catch((error) => sheet.body.append(h('p', { class: 'err' }, error.message))),
         }, h('span', { class: 'ol' }, h('b', {}, name), h('span', { class: 'd' }, list.summary(name))), name === list.active ? icon('check', 'go') : null))))
-        : h('p', { class: 'hint' }, 'No profiles yet. Make them in Gentle Shell on a computer.'));
+        : h('p', { class: 'hint' }, 'No profiles yet. Make them in Nova on a computer.'));
     } catch (error) {
       refill(sheet.body, h('p', { class: 'err' }, error.message));
     }
@@ -1940,7 +1940,7 @@ function conversation(machineId, sessionId) {
       sheetOpen?.();
       resized.disconnect();
       cancelAnimationFrame(frame);
-      document.title = 'Gentle Shell';
+      document.title = 'Nova';
     },
   };
 }
@@ -2094,7 +2094,7 @@ function machinesScreen() {
       h('h2', { class: 'label eyebrow', id: 'start-on' }, 'Start a session on'),
       state.machines.length
         ? h('ul', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'start-on', onkeydown: radioKeys }, items)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.'),
+        : h('p', { class: 'hint' }, 'No machines yet. Add them in Nova on a computer: Settings › Remote access.'),
       state.machines.length && !state.machines.some((m) => m.status === 'connected')
         ? h('p', { class: 'hint' }, 'No machine is connected right now. Sessions can start once one is back.')
         : null,
@@ -2310,7 +2310,7 @@ function settingsScreen() {
       h('h2', { class: 'label eyebrow' }, 'Machines'),
       h('div', { class: 'sgroup' }, state.machines.length
         ? state.machines.map(row)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
+        : h('p', { class: 'hint' }, 'No machines yet. Add them in Nova on a computer: Settings › Remote access.')),
       h('h2', { class: 'label eyebrow' }, 'Notifications'),
       notes,
     ]);

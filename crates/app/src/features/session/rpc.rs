@@ -669,7 +669,7 @@ impl SessionView {
                     this.transcript.notice(
                         NoticeLevel::Warning,
                         format!(
-                            "{}'s gentle-shell-server can't relay Gentle Desktop yet, so \
+                            "{}'s nova-server can't relay Gentle Desktop yet, so \
                              Profiles and the permission mode stay unavailable in this tab: \
                              update it there.",
                             at.machine_name
@@ -1637,7 +1637,7 @@ impl SessionView {
         self.genui_mode = mode;
         self.run_extension_command(mode.command(), cx, |result, _| {
             if let Err(error) = result {
-                eprintln!("gentle-shell-gpui: could not apply Agent UI: {error}");
+                eprintln!("nova: could not apply Agent UI: {error}");
             }
         });
     }

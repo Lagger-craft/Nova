@@ -1,4 +1,4 @@
-//! Remote hosts: a machine's `gentle-shell-server` accepts other machines'
+//! Remote hosts: a machine's `nova-server` accepts other machines'
 //! devices over the network, and a device reaches a host it paired with.
 //!
 //! Trust follows SSH: each host has its own Ed25519 key ([`Identity`]) and its
@@ -32,7 +32,7 @@
 //! `remote/connection.rs`). What they say then is the session relay
 //! ([`relay`]).
 //!
-//! A headless server (`gentle-shell-server`) speaks the same relay without
+//! A headless server (`nova-server`) speaks the same relay without
 //! TLS or pairing ([`plain`]): over its owner-only local socket, and from
 //! other machines over SSH ([`ssh`]) or Tailscale ([`tailnet`]), which
 //! already authenticate and encrypt.

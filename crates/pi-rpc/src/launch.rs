@@ -222,7 +222,7 @@ pub fn resolve_backend(cwd: &Path) -> Result<LaunchSpec> {
 /// (its toolchain), its instructions (`--append-system-prompt`) and its Pi
 /// extensions (`--extension`). The app sets them for its own launches
 /// ([`set_extra_path`], [`set_system_prompt`], [`set_extensions`]);
-/// `gentle-shell-server` gets them with each local tab it starts.
+/// `nova-server` gets them with each local tab it starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     pub extra_path: Vec<PathBuf>,

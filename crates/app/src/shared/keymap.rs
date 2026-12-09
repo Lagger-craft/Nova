@@ -1,4 +1,4 @@
-//! The user's keymap file on disk: `<data>/gentle-shell-gpui/keymap.json`.
+//! The user's keymap file on disk: `<data>/nova/keymap.json`.
 //! The app owns it and only creates it when the user runs "Open keymap file"
 //! or changes a shortcut in Configuration → Keyboard.
 //! Parsing and validation live in `gentle_core::keymap`; the file accepts
@@ -141,7 +141,7 @@ mod tests {
         };
         edit_at(&file, || keymap::template(Some("ctrl-a"), &[], &[]), change).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("// Gentle Shell GPUI keymap."), "{text}");
+        assert!(text.starts_with("// Nova keymap."), "{text}");
         let parsed = keymap::parse(&text);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.leader.as_deref(), Some("ctrl-a"));

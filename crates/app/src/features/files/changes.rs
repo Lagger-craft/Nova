@@ -969,7 +969,7 @@ impl ChangesView {
                         if let Some(path) = themes::store_path()
                             && let Err(err) = write_group_by_folder(&path, !tree)
                         {
-                            eprintln!("gentle-shell-gpui: could not save the Changes view: {err}");
+                            eprintln!("nova: could not save the Changes view: {err}");
                         }
                         this.relayout();
                         cx.notify();

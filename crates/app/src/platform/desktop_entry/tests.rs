@@ -112,7 +112,7 @@ fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let original_icon = fs::read(&icon).unwrap();
     let edited = launcher(TEMPLATE, &exe)
         .unwrap()
-        .replace("Name=Gentle Shell", "Name=Custom Shell");
+        .replace("Name=Nova", "Name=Custom Shell");
     fs::write(&entry, &edited).unwrap();
     for install in [true, false] {
         assert!(change(&root.0, Some(&exe), install).is_err());

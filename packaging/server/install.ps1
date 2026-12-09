@@ -1,4 +1,4 @@
-# Installs gentle-shell-server, the headless Gentle Shell server, on Windows
+# Installs nova-server, the headless Nova server, on Windows
 # 10 or 11 from the project's GitHub releases, checking its SHA-256 against
 # the release's SHA256SUMS. No administrator needed.
 #
@@ -9,9 +9,9 @@
 #   & ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'
 #
 #   -Version X.Y.Z   install that release (default: the latest)
-#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\gentle-shell-server,
+#   -InstallDir DIR  default: %LOCALAPPDATA%\Programs\nova-server,
 #                    added to your user PATH
-#   -Service         then run `gentle-shell-server install`, which starts it
+#   -Service         then run `nova-server install`, which starts it
 #                    now and when you sign in; -ServiceArgs go to it
 #   -DryRun          print what would happen, change nothing
 #
@@ -19,7 +19,7 @@
 # GENTLE_SHELL_SERVER_BASE_URL (where the release files are, for a mirror).
 param(
     [string]$Version = '',
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\gentle-shell-server'),
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\nova-server'),
     [switch]$Service,
     [string[]]$ServiceArgs = @(),
     [switch]$DryRun
@@ -45,8 +45,8 @@ if (-not $Version) {
 }
 $Version = $Version -replace '^v', ''
 $base = if ($env:GENTLE_SHELL_SERVER_BASE_URL) { $env:GENTLE_SHELL_SERVER_BASE_URL } else { "https://github.com/$repo/releases/download/v$Version" }
-$asset = "gentle-shell-server-$Version-windows-$arch.zip"
-Write-Output "gentle-shell-server $Version for windows/$arch into $InstallDir"
+$asset = "nova-server-$Version-windows-$arch.zip"
+Write-Output "nova-server $Version for windows/$arch into $InstallDir"
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -60,10 +60,10 @@ try {
     $actual = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $asset)).Hash.ToLower()
     if ($actual -ne $expected.ToLower()) { throw "Checksum mismatch for $asset (expected $expected, got $actual)" }
     Expand-Archive -Force (Join-Path $tmp $asset) (Join-Path $tmp 'out')
-    $exe = Join-Path $tmp 'out\gentle-shell-server.exe'
-    if (-not (Test-Path $exe)) { throw 'The archive holds no gentle-shell-server.exe' }
+    $exe = Join-Path $tmp 'out\nova-server.exe'
+    if (-not (Test-Path $exe)) { throw 'The archive holds no nova-server.exe' }
 
-    $target = Join-Path $InstallDir 'gentle-shell-server.exe'
+    $target = Join-Path $InstallDir 'nova-server.exe'
     if ($DryRun) {
         Write-Output "+ copy $exe -> $target"
     } else {
@@ -96,7 +96,7 @@ try {
         Write-Output "      Install it and sign in to a provider on this machine first."
     }
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Write-Output "note: OpenSSH Server is not installed; Gentle Shell Desktop reaches this machine over SSH or Tailscale."
+        Write-Output "note: OpenSSH Server is not installed; Nova Desktop reaches this machine over SSH or Tailscale."
         Write-Output "      As administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Start-Service sshd"
     }
 
@@ -108,8 +108,8 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     } elseif (-not $DryRun) {
-        Write-Output "Next: 'gentle-shell-server install' starts it now and when you sign in; or connect from"
-        Write-Output "Gentle Shell Desktop with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
+        Write-Output "Next: 'nova-server install' starts it now and when you sign in; or connect from"
+        Write-Output "Nova Desktop with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
     }
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

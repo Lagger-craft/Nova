@@ -85,4 +85,4 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then export MACOSX_DEPLOYMENT_TARGET=11.0; fi
           config=()
           if [[ "$RUNNER_OS" == Windows ]]; then config=(--config packaging/windows/cargo-config.toml); fi
-          cargo "${config[@]}" build --profile dist --locked -p gentle-shell-gpui --target "${{ matrix.target }}"
+          cargo "${config[@]}" build --profile dist --locked -p nova --target "${{ matrix.target }}"

@@ -1,4 +1,4 @@
-//! `gsd`: the user's command for opening Gentle Shell Desktop from a
+//! `gsd`: the user's command for opening Nova from a
 //! terminal, like `gs` opens Gentle Shell. `gsd` opens the current folder as
 //! a workspace and `gsd <folder>` that folder; with the app already running,
 //! the single-instance server switches its window to that workspace.
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// The line that marks a `gsd` file as ours, so it is never overwritten or
 /// refreshed when it belongs to something else.
-const MARKER: &str = "gentle-shell-gpui gsd shim";
+const MARKER: &str = "nova gsd shim";
 
 /// Where the app keeps the shim: `~/.local/bin` on macOS and Linux (usually on
 /// PATH already), its own data folder on Windows.
@@ -128,7 +128,7 @@ pub fn install() -> Result<String, String> {
     let path = shim_path().ok_or("This system has no home or app data folder.")?;
     if path.exists() && !is_ours(&path) {
         return Err(format!(
-            "{} already exists and isn't Gentle Shell Desktop's; remove it first.",
+            "{} already exists and isn't Nova's; remove it first.",
             path.display()
         ));
     }
@@ -200,7 +200,7 @@ mod tests {
     fn shim_passes_cwd_and_is_recognized_as_ours() {
         let dir = std::env::temp_dir().join(format!("gsd-shim-test-{}", std::process::id()));
         let path = dir.join("gsd");
-        let exe = std::path::Path::new("/Apps/Gentle Shell/gentle-shell-gpui");
+        let exe = std::path::Path::new("/Apps/Gentle Shell/nova");
         write_shim(&path, exe).unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, shim_body(exe));

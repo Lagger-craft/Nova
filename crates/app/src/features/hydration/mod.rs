@@ -91,7 +91,7 @@ pub fn set(reminder: Reminder, cx: &mut App) {
         cx.background_executor()
             .spawn(async move {
                 if let Err(err) = themes::write_key(&path, KEY, reminder.to_json()) {
-                    eprintln!("gentle-shell-gpui: could not save the water reminder: {err}");
+                    eprintln!("nova: could not save the water reminder: {err}");
                 }
             })
             .detach();

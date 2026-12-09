@@ -1,4 +1,4 @@
-// Gentle Shell GPUI: canvas tools. An agent opened beside a canvas tab (its
+// Nova: canvas tools. An agent opened beside a canvas tab (its
 // "Agent" button) gets GENTLE_CANVAS_FILE and, through these tools, reads,
 // edits and looks at that canvas while the user draws on it, after Tern's
 // canvas_read / canvas_edit / canvas_shot. Each call drops a request in the

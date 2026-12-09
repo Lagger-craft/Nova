@@ -1,5 +1,5 @@
 //! The server end to end, as Gentle Shell Desktop reaches it over SSH: a
-//! client runs `gentle-shell-server stdio` (here directly, as ssh would on
+//! client runs `nova-server stdio` (here directly, as ssh would on
 //! the other machine), which starts the server, and drives an agent through
 //! it. The agent is a stand-in script named by `GENTLE_SHELL_BIN`.
 #![cfg(unix)]
@@ -12,7 +12,7 @@ use pi_rpc::remote::relay;
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::{Value, json};
 
-const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
+const SERVER: &str = env!("CARGO_BIN_EXE_nova-server");
 
 /// A stand-in for `gentle-shell --mode rpc`: it answers every command with
 /// success, `get_messages` with one message ("hello", or `$GENTLE_UI_MODE`
@@ -307,7 +307,7 @@ fn the_app_reaches_the_server_through_ssh_and_says_why_when_it_cant() {
     let empty = scratch.0.join("empty");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&empty).unwrap();
-    std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("nova-server")).unwrap();
     let fake_ssh = |body: &str| {
         let ssh = empty.join("ssh");
         let script = format!(
@@ -1562,7 +1562,7 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     );
 }
 
-/// `gentle-shell-server list` as a person or a script runs it.
+/// `nova-server list` as a person or a script runs it.
 fn list(scratch: &Scratch, json: bool) -> std::process::Output {
     let mut command = scratch.command("list");
     if json {
@@ -1610,7 +1610,7 @@ fn list_names_this_machines_sessions_and_fails_when_no_server_answers() {
     assert_eq!(columns, [session.as_str(), "idle", "project", cwd]);
 }
 
-/// `gentle-shell-server rpc <session>` as a Pi RPC client runs it: lines go
+/// `nova-server rpc <session>` as a Pi RPC client runs it: lines go
 /// to its stdin, and each line of its stdout must be a JSON record.
 struct Bridge {
     child: std::process::Child,
@@ -2454,7 +2454,7 @@ fn phone_access_drops_a_request_that_trickles_and_caps_its_connections() {
     assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
 
-/// `gentle-shell-server phone-url` says how the phone reaches this machine
+/// `nova-server phone-url` says how the phone reaches this machine
 /// (the `tailscale serve` command with the secret prefix, then the address
 /// to open), or why it can't; `status` only says that it serves, never the
 /// prefix.
@@ -2522,9 +2522,7 @@ fn phone_url_says_how_the_phone_reaches_this_machine_or_why_not() {
     );
     let said = status();
     assert!(
-        said.contains(
-            "\nphone access: serving; `gentle-shell-server phone-url` says how to reach it\n"
-        ),
+        said.contains("\nphone access: serving; `nova-server phone-url` says how to reach it\n"),
         "{said}"
     );
     assert!(!said.contains(&prefix), "{said}");
@@ -2706,7 +2704,7 @@ fn the_host_follows_its_machines_over_ssh_and_keeps_the_last_known_when_one_goes
     let host = Scratch::new("hubhost");
     let bin = host.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server")).unwrap();
+    std::os::unix::fs::symlink(SERVER, bin.join("nova-server")).unwrap();
     let ssh = bin.join("ssh");
     std::fs::write(
         &ssh,

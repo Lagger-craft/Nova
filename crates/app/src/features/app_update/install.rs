@@ -144,7 +144,7 @@ pub(super) fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
     result
 }
 
-/// `gentle-shell-gpui.exe` → `gentle-shell-gpui.exe.old`.
+/// `nova.exe` → `nova.exe.old`.
 pub(super) fn old_exe(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
@@ -166,12 +166,12 @@ pub(super) fn replace_running_exe(target: &Path, new: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The `gentle-shell-server` the installers put beside the app's `exe`.
+/// The `nova-server` the installers put beside the app's `exe`.
 pub(super) fn server_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(if cfg!(windows) {
-        "gentle-shell-server.exe"
+        "nova-server.exe"
     } else {
-        "gentle-shell-server"
+        "nova-server"
     })
 }
 
@@ -241,7 +241,7 @@ fn replace(target: &Target, payload: &Path, words: &Words) -> Result<(), Problem
             // The app is updated either way: an older server is replaced
             // when it connects (`pi_rpc::remote::local`), from this file.
             if let Err(error) = replace_server(exe, payload) {
-                eprintln!("the update kept the previous gentle-shell-server: {error}");
+                eprintln!("the update kept the previous nova-server: {error}");
             }
             Ok(())
         }
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn finds_bundles_and_targets() {
         let words = Words::english();
-        let exe = Path::new("/Applications/Gentle Shell.app/Contents/MacOS/gentle-shell-gpui");
+        let exe = Path::new("/Applications/Gentle Shell.app/Contents/MacOS/nova");
         assert_eq!(
             bundle_of(exe).as_deref(),
             Some(Path::new("/Applications/Gentle Shell.app"))
@@ -324,7 +324,7 @@ mod tests {
             install_target(exe, "macos", &words),
             Ok(Target::Bundle("/Applications/Gentle Shell.app".into()))
         );
-        let dev = Path::new("/src/gentle-shell-gpui/target/debug/gentle-shell-gpui");
+        let dev = Path::new("/src/nova/target/debug/nova");
         assert_eq!(bundle_of(dev), None);
         let problem = install_target(dev, "macos", &words).unwrap_err();
         assert!(problem.message.contains("build directory"));
@@ -332,9 +332,9 @@ mod tests {
         assert!(install_target(dev, "linux", &words).is_err());
         // The packaging profile, plain and cross-compiled, is a build dir too.
         for build in [
-            "/src/g/target/dist/gentle-shell-gpui",
-            "/src/g/target/x86_64-unknown-linux-gnu/dist/gentle-shell-gpui",
-            "/src/g/target/x86_64-pc-windows-msvc/release/gentle-shell-gpui.exe",
+            "/src/g/target/dist/nova",
+            "/src/g/target/x86_64-unknown-linux-gnu/dist/nova",
+            "/src/g/target/x86_64-pc-windows-msvc/release/nova.exe",
         ] {
             assert!(
                 install_target(Path::new(build), "linux", &words).is_err(),
@@ -343,10 +343,10 @@ mod tests {
         }
         assert!(bundle_of(Path::new("/x/App/Contents/MacOS/bin")).is_none());
         let translocated = Path::new(
-            "/private/var/folders/x/AppTranslocation/ABC/d/Gentle Shell.app/Contents/MacOS/gentle-shell-gpui",
+            "/private/var/folders/x/AppTranslocation/ABC/d/Gentle Shell.app/Contents/MacOS/nova",
         );
         assert!(install_target(translocated, "macos", &words).is_err());
-        let installed = Path::new("/opt/gentle/gentle-shell-gpui");
+        let installed = Path::new("/opt/gentle/nova");
         assert_eq!(
             install_target(installed, "linux", &words),
             Ok(Target::Exe(installed.into()))
@@ -464,14 +464,14 @@ mod tests {
     #[test]
     fn replaces_running_exe_via_old() {
         let dir = temp_dir("exe");
-        let target = dir.join("gentle-shell-gpui.exe");
+        let target = dir.join("nova.exe");
         fs::write(&target, "old").unwrap();
         let new = dir.join("download.exe");
         fs::write(&new, "new").unwrap();
         replace_running_exe(&target, &new).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(fs::read_to_string(old_exe(&target)).unwrap(), "old");
-        assert_eq!(old_exe(&target), dir.join("gentle-shell-gpui.exe.old"));
+        assert_eq!(old_exe(&target), dir.join("nova.exe.old"));
         // A missing download leaves the original in place.
         fs::remove_file(old_exe(&target)).unwrap();
         assert!(replace_running_exe(&target, &dir.join("missing.exe")).is_err());

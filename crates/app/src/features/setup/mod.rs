@@ -3,7 +3,7 @@
 //! password or an interactive login is handed to the user as a terminal
 //! command (`Fix::Terminal`).
 //!
-//! Toolchains it installs live in `<data dir>/gentle-shell-gpui/toolchain/`
+//! Toolchains it installs live in `<data dir>/nova/toolchain/`
 //! (`node/`, `npm-global/`, `bin/`); `apply_toolchain_path` puts them first
 //! on pi-rpc's search PATH, so sessions find them on every launch.
 
@@ -866,7 +866,7 @@ pub fn mark_done() {
     };
     let value = json!({ "done": true, "version": env!("CARGO_PKG_VERSION") });
     if let Err(err) = crate::shared::themes::write_key(&path, "onboarding", value) {
-        eprintln!("gentle-shell-gpui: could not save onboarding state: {err}");
+        eprintln!("nova: could not save onboarding state: {err}");
     }
 }
 

@@ -9,7 +9,7 @@
 //! ⌥↵ / Alt+↵ a terminal; both show the workspace rooted there, creating it,
 //! like `gsd <folder>`. The folders last opened or closed as workspaces top
 //! the folder it opens on while nothing is typed.
-//! On a machine running `gentle-shell-server` ([`ExplorerView::remote`]) it
+//! On a machine running `nova-server` ([`ExplorerView::remote`]) it
 //! browses that machine's folders through its connection instead, and
 //! opening a folder starts a session there.
 

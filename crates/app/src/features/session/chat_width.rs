@@ -47,6 +47,6 @@ pub fn set_width(width: ChatWidth, cx: &mut App) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, SETTINGS_KEY, width.to_json())
     {
-        eprintln!("gentle-shell-gpui: could not save the conversation width: {err}");
+        eprintln!("nova: could not save the conversation width: {err}");
     }
 }

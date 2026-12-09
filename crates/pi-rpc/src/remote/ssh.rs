@@ -1,7 +1,7 @@
-//! Reaching a headless server (`gentle-shell-server`) over SSH, the way Rex
+//! Reaching a headless server (`nova-server`) over SSH, the way Rex
 //! reaches its servers: this computer runs its own `ssh` (the person's keys,
 //! agent, `~/.ssh/config` and `known_hosts`) with the remote command
-//! `gentle-shell-server stdio`, which joins the person's server on that
+//! `nova-server stdio`, which joins the person's server on that
 //! machine (starting it when none runs) and passes bytes both ways. The
 //! relay then runs in plain text over ssh's pipes: SSH already said who
 //! this is and encrypts, and nothing listens on the network but sshd.
@@ -23,8 +23,8 @@ use std::time::Duration;
 
 /// The server's program, on the remote PATH or where its installers put
 /// it: `~/.local/bin`, or on Windows
-/// `%LOCALAPPDATA%\Programs\gentle-shell-server`.
-pub const SERVER_PROGRAM: &str = "gentle-shell-server";
+/// `%LOCALAPPDATA%\Programs\nova-server`.
+pub const SERVER_PROGRAM: &str = "nova-server";
 
 /// The remote commands tried in turn, each only when the remote shell
 /// couldn't run the one before ([`missed`]):
@@ -36,10 +36,10 @@ pub const SERVER_PROGRAM: &str = "gentle-shell-server";
 ///    (`install.ps1` adds it to the account's).
 /// 3. For cmd: from where `install.ps1` puts it.
 const REMOTE_COMMANDS: [&str; 3] = [
-    "command -v gentle-shell-server >/dev/null 2>&1 && exec gentle-shell-server stdio || \
-     exec \"$HOME/.local/bin/gentle-shell-server\" stdio",
-    "gentle-shell-server stdio",
-    "\"%LOCALAPPDATA%\\Programs\\gentle-shell-server\\gentle-shell-server.exe\" stdio",
+    "command -v nova-server >/dev/null 2>&1 && exec nova-server stdio || \
+     exec \"$HOME/.local/bin/nova-server\" stdio",
+    "nova-server stdio",
+    "\"%LOCALAPPDATA%\\Programs\\nova-server\\nova-server.exe\" stdio",
 ];
 
 /// How long logging in and the server's `hello` may take. Starting the
@@ -218,7 +218,7 @@ mod tests {
         assert!(denied.to_string().contains("without a prompt"));
         let missing = failure(
             "box",
-            "sh: 1: exec: /home/me/.local/bin/gentle-shell-server: not found",
+            "sh: 1: exec: /home/me/.local/bin/nova-server: not found",
         );
         assert!(missing.to_string().contains("is not installed on box"));
         // What cmd and Windows PowerShell say to the POSIX command: the
@@ -226,7 +226,7 @@ mod tests {
         for windows in [
             "'command' is not recognized as an internal or external command,",
             "The token '&&' is not a valid statement separator in this version.",
-            "The term 'gentle-shell-server' is not recognized as the name of a cmdlet",
+            "The term 'nova-server' is not recognized as the name of a cmdlet",
         ] {
             assert!(missed(windows), "{windows}");
         }

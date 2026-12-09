@@ -4,9 +4,9 @@ use std::{fs, io, path::Path};
 mod transaction;
 use transaction::Update;
 
-const ENTRY: &str = "applications/gentle-shell-gpui.desktop";
-const ICON: &str = "icons/hicolor/512x512/apps/gentle-shell-gpui.png";
-const TEMPLATE: &str = include_str!("../../../../../packaging/linux/gentle-shell-gpui.desktop");
+const ENTRY: &str = "applications/nova.desktop";
+const ICON: &str = "icons/hicolor/512x512/apps/nova.png";
+const TEMPLATE: &str = include_str!("../../../../../packaging/linux/nova.desktop");
 const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-512.png");
 // Keep the original bundle frozen, just like launcher-v1.desktop. Ownership
 // requires an exact match to a marked release, not merely a PNG with the marker.
@@ -47,7 +47,7 @@ fn render_launcher(template: &str, path: &str, wrap: bool) -> String {
     }
     format!("{MARKER}{path}\n")
         + &template.replace(
-            "Exec=gentle-shell-gpui %f",
+            "Exec=nova %f",
             &format!("Exec={prefix}\"{}\" %f", quoted.replace('\\', "\\\\")),
         )
 }
@@ -216,11 +216,7 @@ fn lock_data(metadata: &fs::Metadata) -> io::Result<std::os::unix::net::UnixList
     };
     // Alias paths and different users of the same directory must contend for the
     // same name. Binding needs no directory read access and leaves no lock file.
-    let name = format!(
-        "gentle-shell-gpui-launcher:{}:{}",
-        metadata.dev(),
-        metadata.ino()
-    );
+    let name = format!("nova-launcher:{}:{}", metadata.dev(), metadata.ino());
     let addr = SocketAddr::from_abstract_name(name.as_bytes())?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -245,7 +241,7 @@ pub fn run(install: bool) -> Result<String, String> {
     let exe = std::env::current_exe().ok();
     if install {
         if !exe.as_deref().is_some_and(is_executable) {
-            return Err("The running executable is no longer available or executable. Restart Gentle Shell from its current installation and try again.".into());
+            return Err("The running executable is no longer available or executable. Restart Nova from its current installation and try again.".into());
         }
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     }

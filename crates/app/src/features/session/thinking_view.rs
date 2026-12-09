@@ -44,6 +44,6 @@ pub fn set_shown(shown: bool, cx: &mut App) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, SETTINGS_KEY, (!shown).into())
     {
-        eprintln!("gentle-shell-gpui: could not save whether thinking shows: {err}");
+        eprintln!("nova: could not save whether thinking shows: {err}");
     }
 }

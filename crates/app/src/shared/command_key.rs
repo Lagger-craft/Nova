@@ -64,7 +64,7 @@ pub fn set(key: CommandKey, cx: &mut App) {
     if let Some(path) = crate::shared::themes::store_path()
         && let Err(err) = crate::shared::themes::write_key(&path, SETTINGS_KEY, key.to_json())
     {
-        eprintln!("gentle-shell-gpui: could not save the command key: {err}");
+        eprintln!("nova: could not save the command key: {err}");
     }
     crate::app::rebind_keys(cx);
     cx.refresh_windows();

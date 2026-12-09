@@ -1,12 +1,12 @@
 [package]
-name = "gentle-shell-gpui"
+name = "nova"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "gentle-shell-gpui"
+name = "nova"
 path = "src/main.rs"
 
 [dependencies]

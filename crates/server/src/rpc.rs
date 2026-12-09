@@ -1,7 +1,7 @@
-//! `gentle-shell-server rpc <session>`: one of this machine's sessions in
+//! `nova-server rpc <session>`: one of this machine's sessions in
 //! Pi's own RPC protocol (the JSONL of `gentle-shell --mode rpc`) on stdin
 //! and stdout, for a terminal or a script, over SSH too
-//! (`ssh HOST gentle-shell-server rpc <session>`). It is one more
+//! (`ssh HOST nova-server rpc <session>`). It is one more
 //! attachment of the session, like a Desktop tab: it never starts an agent
 //! and never opens the session's file.
 //!
@@ -222,7 +222,7 @@ impl Bridge {
                     None => {
                         // An answer refused, or a detach after the session
                         // let go: no Pi record says so.
-                        eprintln!("gentle-shell-server: {reason}");
+                        eprintln!("nova-server: {reason}");
                         Relayed::Nothing
                     }
                 }

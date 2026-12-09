@@ -2,7 +2,7 @@
 //! second launch hands its folder/prompt to the running app and exits.
 //!
 //! The running app listens on a loopback TCP port recorded, with a random
-//! token, in `<data dir>/gentle-shell-gpui/instance.json` (mode 0600). A
+//! token, in `<data dir>/nova/instance.json` (mode 0600). A
 //! launch that cannot reach a live listener becomes the primary.
 //!
 //! The commands agents run (`gentle-browser`, `gentle-device`, `gentle-open`,

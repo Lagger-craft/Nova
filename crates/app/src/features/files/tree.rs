@@ -783,7 +783,7 @@ impl FileTreeView {
         if let Some(path) = path
             && let Err(err) = write_show_ignored(&path, value)
         {
-            eprintln!("gentle-shell-gpui: could not save Show Ignored Files: {err}");
+            eprintln!("nova: could not save Show Ignored Files: {err}");
         }
         self.apply_show_ignored(value, cx);
     }

@@ -183,10 +183,7 @@ pub(in crate::features::settings) fn fetch(
     let url = project.api_url();
     let mut response = agent
         .get(&url)
-        .header(
-            "User-Agent",
-            concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")),
-        )
+        .header("User-Agent", concat!("nova/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| format!("{} {e}", texts.fetch_failed))?;
     let mut body = String::new();

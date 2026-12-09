@@ -102,6 +102,6 @@ fn save(key: &str, value: serde_json::Value) {
     if let Some(path) = themes::store_path()
         && let Err(err) = themes::write_key(&path, key, value)
     {
-        eprintln!("gentle-shell-gpui: could not save the panel borders: {err}");
+        eprintln!("nova: could not save the panel borders: {err}");
     }
 }

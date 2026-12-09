@@ -4,9 +4,9 @@
   <img src="packaging/icons/icon-512.png" width="160" alt="Gentle Shell's pixel rose">
 </div>
 
-<h1 align="center">gentle-shell-gpui</h1>
+<h1 align="center">Nova</h1>
 
-<p align="center"><strong>The Gentle Shell desktop app: a native workspace for AI coding agents, with your terminals, files, Git and previews in one window.</strong></p>
+<p align="center"><strong>The Nova desktop app: a native workspace for AI coding agents, with your terminals, files, Git and previews in one window.</strong></p>
 
 <p align="center">
   <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img src="https://img.shields.io/github/v/release/Gentleman-Programming/gentle-shell-gpui?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="Latest release"></a>
@@ -35,7 +35,7 @@
 
 <br>
 
-<p align="center">Your agents shouldn't live in a scrollback.<br><strong>gentle-shell-gpui gives <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> a native desktop home, built in Rust with <a href="https://gpui.rs">GPUI</a>.</strong></p>
+<p align="center">Your agents shouldn't live in a scrollback.<br><strong>Nova gives <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> a native desktop home, built in Rust with <a href="https://gpui.rs">GPUI</a>.</strong></p>
 
 <div align="center">
   <h3>See it in action</h3>
@@ -50,7 +50,7 @@ https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
 
 <br>
 
-<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab"></a>
+<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Nova desktop app on a new agent tab"></a>
 
 <p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
@@ -161,7 +161,7 @@ Commands, workspaces, tabs, files and branches in one search, including every Ge
 
 ### Chat and composer — Streaming answers and live tool cards
 
-<img width="100%" src="docs/images/gentle-shell-app-session.jpg" alt="The Gentle Shell desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
+<img width="100%" src="docs/images/gentle-shell-app-session.jpg" alt="The Nova desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
 
 <p align="center"><sub>A real session: the agent fixes <code>src/timer.js</code>, runs the tests and reports, while the sidebar tracks the files and changes.</sub></p>
 
@@ -253,7 +253,7 @@ What agents build, they can open, drive and check in the app.
 
 ### Agents that outlive the app — On any machine, in your pocket
 
-Agents run in `gentle-shell-server`, not in the window: close the app, sleep the laptop, and they keep working. Reach them from another computer or from your phone.
+Agents run in `nova-server`, not in the window: close the app, sleep the laptop, and they keep working. Reach them from another computer or from your phone.
 
 - **Machines**: this computer, a Linux box, a cloud VM or another Mac, over SSH or Tailscale, in one list in Configuration → Remote access.
 - **Host**: one machine keeps the list and serves the phone; any of them can be it (**Make host**).
@@ -264,11 +264,11 @@ Agents run in `gentle-shell-server`, not in the window: close the app, sleep the
 ```mermaid
 flowchart LR
   Phone["📱 Phone<br/>(web app)"] -->|HTTPS · tailnet| Host
-  subgraph Host["Host · gentle-shell-server"]
+  subgraph Host["Host · nova-server"]
     Hub["hub + phone access"]
   end
-  Hub -->|relay| Mac["💻 Mac<br/>gentle-shell-server"]
-  Hub -->|relay| Box["🐧 Linux box<br/>gentle-shell-server"]
+  Hub -->|relay| Mac["💻 Mac<br/>nova-server"]
+  Hub -->|relay| Box["🐧 Linux box<br/>nova-server"]
   Mac --> A1["agents"]
   Box --> A2["agents"]
   Host -.->|Web Push<br/>title + state| Phone
@@ -324,9 +324,9 @@ Your existing Gentle Shell setup (home, models, profiles, sign-ins, permission m
 
 | Your computer | Download | Then |
 | --- | --- | --- |
-| **macOS** | `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) | Open it and drag **Gentle Shell** onto **Applications**. The app is not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**. |
-| **Windows** | `gentle-shell-gpui-<version>-windows-x86_64-setup.exe` | Run it; it installs for your user only, without admin rights. If SmartScreen warns: **More info** → **Run anyway**. |
-| **Linux** | `gentle-shell-gpui-<version>-linux-x86_64.tar.gz` | Extract it and run `gentle-shell-gpui-<version>/gentle-shell-gpui`. It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu). |
+| **macOS** | `nova-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) | Open it and drag **Nova** onto **Applications**. The app is not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**. |
+| **Windows** | `nova-<version>-windows-x86_64-setup.exe` | Run it; it installs for your user only, without admin rights. If SmartScreen warns: **More info** → **Run anyway**. |
+| **Linux** | `nova-<version>-linux-x86_64.tar.gz` | Extract it and run `nova-<version>/nova`. It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu). |
 
 To check a download, compare its SHA-256 with `SHA256SUMS` in the same release. Later versions install from inside the app.
 
@@ -344,7 +344,7 @@ Needs Gentle Shell, Node.js and Rust 1.88 or newer ([requirements](docs/install.
 
 ```bash
 git clone https://github.com/Gentleman-Programming/gentle-shell-gpui.git
-cd gentle-shell-gpui
+cd nova
 cargo run --release -- .
 ```
 
@@ -394,11 +394,11 @@ Built in public. Bring a real workflow, a bug report, or a small improvement tha
 </p>
 
 <p align="center">
-  <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/graphs/contributors"><img src="https://contrib.rocks/image?repo=Gentleman-Programming/gentle-shell-gpui" alt="gentle-shell-gpui contributors"></a>
+  <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/graphs/contributors"><img src="https://contrib.rocks/image?repo=Gentleman-Programming/gentle-shell-gpui" alt="Nova contributors"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/stargazers"><strong>★ Star gentle-shell-gpui on GitHub</strong></a>
+  <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/stargazers"><strong>★ Star Nova on GitHub</strong></a>
 </p>
 
 Everyone who has committed to this repository is credited in [CREDITS.md](CREDITS.md), generated from the git history by `scripts/credits.sh`; the app shows it in Configuration › About.
@@ -415,7 +415,7 @@ Everyone who has committed to this repository is credited in [CREDITS.md](CREDIT
 
 ## About the author
 
-`gentle-shell-gpui` is part of [Gentleman Programming](https://github.com/Gentleman-Programming), the ecosystem built by [Alan Buscaglia](https://github.com/Gentleman-Programming) around one practical belief: capable agents are more useful when the human's intent, review load and delivery judgment stay visible all the way through the work.
+Nova is a personal fork of gentle-shell-gpui by [Gentleman Programming](https://github.com/Gentleman-Programming). Credits and the MIT license are preserved; Nova is not affiliated with or endorsed by Gentleman Programming.
 
 <p align="center">
   <a href="https://gentlemanprogramming.com/"><img src="https://img.shields.io/badge/Website-Gentleman%20Programming-F095C8?style=for-the-badge&labelColor=1A1218" alt="Gentleman Programming website"></a>

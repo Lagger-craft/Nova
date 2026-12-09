@@ -1,10 +1,10 @@
-//! `gentle-shell-server`: Gentle Shell's agent sessions on a machine without
+//! `nova-server`: Nova's agent sessions on a machine without
 //! a desktop, as Rex's server keeps terminals. The server starts each
 //! session's `gentle-shell --mode rpc`, keeps it running whether or not a
 //! client is connected, and serves the session relay
 //! (`pi_rpc::remote::relay`) on a local socket only its owner can open.
-//! Other machines reach it over SSH: Gentle Shell Desktop runs
-//! `ssh HOST gentle-shell-server stdio`, which joins this socket, starting
+//! Other machines reach it over SSH: Nova Desktop runs
+//! `ssh HOST nova-server stdio`, which joins this socket, starting
 //! the server when none runs. With `--tailnet`, or switched on from this
 //! machine, it also listens on the machine's Tailscale addresses, for its
 //! owner (`tailnet.rs`). Made host, it keeps the owner's machine list
@@ -15,17 +15,17 @@
 //! protocol for one of them (`rpc.rs`).
 //!
 //! ```text
-//! gentle-shell-server run [OPTIONS]      serve in the foreground (systemd runs this)
-//! gentle-shell-server start [OPTIONS]    serve in the background, unless one serves
-//! gentle-shell-server stop               stop the server and its sessions
-//! gentle-shell-server status             whether one serves, and its sessions
-//! gentle-shell-server phone-url          how the phone reaches this machine
-//! gentle-shell-server stdio              bridge stdin and stdout to the server (SSH)
-//! gentle-shell-server list [--json]      this machine's sessions
-//! gentle-shell-server rpc <id>           one session in Pi's RPC protocol, on stdin and stdout
-//! gentle-shell-server install [OPTIONS]  start at boot and keep running logged out
-//! gentle-shell-server uninstall          undo install
-//! gentle-shell-server version
+//! nova-server run [OPTIONS]      serve in the foreground (systemd runs this)
+//! nova-server start [OPTIONS]    serve in the background, unless one serves
+//! nova-server stop               stop the server and its sessions
+//! nova-server status             whether one serves, and its sessions
+//! nova-server phone-url          how the phone reaches this machine
+//! nova-server stdio              bridge stdin and stdout to the server (SSH)
+//! nova-server list [--json]      this machine's sessions
+//! nova-server rpc <id>           one session in Pi's RPC protocol, on stdin and stdout
+//! nova-server install [OPTIONS]  start at boot and keep running logged out
+//! nova-server uninstall          undo install
+//! nova-server version
 //! ```
 
 mod bridge;
@@ -48,9 +48,9 @@ use std::process::ExitCode;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
-gentle-shell-server: Gentle Shell's agent sessions on a machine without a desktop
+nova-server: Nova's agent sessions on a machine without a desktop
 
-Usage: gentle-shell-server <command> [options]
+Usage: nova-server <command> [options]
 
 Commands:
   run        Serve in the foreground (what a service manager runs)
@@ -61,13 +61,13 @@ Commands:
              your tailnet (with its secret path), and the address to open
              on your phone; or why the phone can't reach this machine
   stdio      Bridge stdin and stdout to the server, starting it if needed;
-             Gentle Shell Desktop runs this over SSH
+             Nova Desktop runs this over SSH
   list       List this machine's sessions: id, state, title, folder
              (--json: a JSON array)
   rpc <id>   Speak Pi's RPC protocol (JSONL) on stdin and stdout for the
              session <id>, as one more client, starting the server if
              needed; end of input or Ctrl+C detaches, the agent runs on.
-             From another machine: ssh HOST gentle-shell-server rpc <id>
+             From another machine: ssh HOST nova-server rpc <id>
   install    Start the server with this machine or session, and now, with
              the options given (systemd, launchd, or the Windows Run key)
   uninstall  Undo install
@@ -87,13 +87,13 @@ Options (run, start, install):
   --web-local                 Also serve requests that don't come through
                               tailscale serve (testing on this machine)
 
-Without --tailnet, the server listens on the tailnet when Gentle Shell Desktop
+Without --tailnet, the server listens on the tailnet when Nova Desktop
 on this machine switched it on (Configuration > Remote access > Reachable from
 the tailnet); it keeps that choice across restarts. Phone access is kept the
 same way (Configuration > Remote access > Phone access).
 
 The server listens on its own machine only (a socket in its state folder, or
-on Windows a loopback port with a private token). Connect from Gentle Shell
+on Windows a loopback port with a private token). Connect from Nova
 Desktop under Configuration > Remote access > Machines with ssh://user@host,
 or tailscale://host with --tailnet.
 ";
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     let command = std::env::args().nth(1).unwrap_or_default();
     let result = match command.as_str() {
         "version" | "--version" | "-V" => {
-            println!("gentle-shell-server {VERSION}");
+            println!("nova-server {VERSION}");
             Ok(())
         }
         "" | "help" | "--help" | "-h" => {
@@ -114,7 +114,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("gentle-shell-server: {error:#}");
+            eprintln!("nova-server: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -139,15 +139,15 @@ fn run(command: &str) -> anyhow::Result<()> {
         "list" => match arguments().as_slice() {
             [] => service::list(&paths, false),
             [json] if json == "--json" => service::list(&paths, true),
-            _ => anyhow::bail!("usage: gentle-shell-server list [--json]"),
+            _ => anyhow::bail!("usage: nova-server list [--json]"),
         },
         "rpc" => match arguments().as_slice() {
             [session] if !session.starts_with('-') => rpc::rpc(&paths, session),
-            _ => anyhow::bail!("usage: gentle-shell-server rpc <session id>"),
+            _ => anyhow::bail!("usage: nova-server rpc <session id>"),
         },
         "install" => service::install(&paths, &options()?),
         "uninstall" => service::uninstall(&paths),
-        other => anyhow::bail!("unknown command {other:?}; see gentle-shell-server help"),
+        other => anyhow::bail!("unknown command {other:?}; see nova-server help"),
     }
 }
 

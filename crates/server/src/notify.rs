@@ -251,7 +251,7 @@ pub fn fan_out(
 /// Send a test through `channel` with what `state` keeps: its real error
 /// when it doesn't go.
 pub fn test(state: &Path, channel: NotifyChannel) -> Result<(), String> {
-    let message = json!({"title": "Gentle Shell", "body": "Notifications work.", "state": "test"});
+    let message = json!({"title": "Nova", "body": "Notifications work.", "state": "test"});
     match channel {
         NotifyChannel::Ntfy => {
             let ntfy = Channels::load(state)

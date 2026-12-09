@@ -9,7 +9,7 @@ use std::time::Duration;
 use pi_rpc::remote::{Connection, Stream, plain};
 use serde_json::json;
 
-const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
+const SERVER: &str = env!("CARGO_BIN_EXE_nova-server");
 
 /// How long one command may take to end and close its output. One that
 /// doesn't (a server it started holding that output open, say) fails the

@@ -1,5 +1,5 @@
 //! `gentle-device`: how agents (and the user's terminal) use simulators and
-//! emulators inside the app. The shim runs `gentle-shell-gpui --device …`;
+//! emulators inside the app. The shim runs `nova --device …`;
 //! this process hands the request to the running app (which starts the hub,
 //! boots the device and shows its tab), then reads the hub directly to wait
 //! for the device and print how to drive it with `agent-device`.
@@ -55,7 +55,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     }
 }
 
-/// `gentle-shell-gpui --device <args>`: the exit code.
+/// `nova --device <args>`: the exit code.
 pub fn run(args: Vec<String>) -> i32 {
     let request = match parse(&args) {
         Ok(request) => request,

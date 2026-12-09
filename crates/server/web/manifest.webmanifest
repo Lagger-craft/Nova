@@ -1,7 +1,7 @@
 {
-  "name": "Gentle Shell",
-  "short_name": "Gentle Shell",
-  "description": "Your Gentle Shell sessions on every machine.",
+  "name": "Nova",
+  "short_name": "Nova",
+  "description": "Your Nova sessions on every machine.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

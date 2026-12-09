@@ -7,7 +7,7 @@
 //! app, and "Restart now" relaunches it once this process has quit.
 //!
 //! The cache and the "Skip this version" choice live in
-//! `<data dir>/gentle-shell-gpui/app-update.json`.
+//! `<data dir>/nova/app-update.json`.
 
 use std::io;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ pub const RELEASES_URL: &str =
     "https://github.com/Gentleman-Programming/gentle-shell-gpui/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
-const BINARY: &str = "gentle-shell-gpui";
+const BINARY: &str = "nova";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {

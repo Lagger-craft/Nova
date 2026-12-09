@@ -1,6 +1,6 @@
 //! Named workspaces (Tern calls them sessions): each has a root folder and its
 //! own tabs. The list, with every tab's pane layout, is kept as JSON in
-//! `<data dir>/gentle-shell-gpui/workspaces.json` and restored on launch.
+//! `<data dir>/nova/workspaces.json` and restored on launch.
 //!
 //! This module holds the serialized model; `store` reads and writes the file.
 

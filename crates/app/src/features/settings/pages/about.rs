@@ -40,7 +40,7 @@ fn link(id: &'static str, label: String, url: &'static str) -> ActionButton {
 }
 
 pub(super) fn about_section(cx: &App) -> Div {
-    section(IconName::Info, "Gentle Shell")
+    section(IconName::Info, "Nova")
         .child(row(
             language::text(cx, "settings.about.version"),
             app::version(cx),

@@ -5,7 +5,7 @@
 //! desktop apps and looks at and uses their windows.
 //!
 //! They are generated shims next to the app, not more binaries: each runs
-//! `gentle-shell-gpui` with a flag (`--open-url`, `--browser`, `--device`,
+//! `nova` with a flag (`--open-url`, `--browser`, `--device`,
 //! `--screen`); all but `gentle-screen` hand the request to the running app
 //! through the single-instance server.
 

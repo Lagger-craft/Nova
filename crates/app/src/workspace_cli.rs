@@ -101,7 +101,7 @@ fn execute(command: &Command) -> Reply {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Could not start Gentle Shell Desktop: {e}"))?;
+        .map_err(|e| format!("Could not start Nova: {e}"))?;
     // The window outlives the command; don't block waiting for it to close.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -113,7 +113,7 @@ fn execute(command: &Command) -> Reply {
             return reply;
         }
     }
-    Err("Gentle Shell Desktop did not start in time; open it and retry.".into())
+    Err("Nova did not start in time; open it and retry.".into())
 }
 
 fn print_output(output: Output, json: bool) -> Result<(), String> {

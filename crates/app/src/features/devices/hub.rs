@@ -4,7 +4,7 @@
 //! device live, with touch, keyboard and hardware buttons; each tab of the
 //! device panel loads that page pinned to its device.
 //!
-//! The hub's port is recorded in `<data>/gentle-shell-gpui/devices/hub.json`
+//! The hub's port is recorded in `<data>/nova/devices/hub.json`
 //! so `gentle-device` (the agents' command) can reach it. Blocking; callers
 //! run it off the main thread.
 

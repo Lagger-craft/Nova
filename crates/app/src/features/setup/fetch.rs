@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::{Log, MIN_NODE, Words, capture, parse_version, prefix_bin, toolchain_dir};
 use crate::features::app_update::{expected_digest, extract_tar_gz, extract_tar_xz, extract_zip};
 
-const USER_AGENT: &str = concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("nova/", env!("CARGO_PKG_VERSION"));
 const NODE_DIST: &str = "https://nodejs.org/dist";
 const ENGRAM_LATEST: &str =
     "https://api.github.com/repos/Gentleman-Programming/engram/releases/latest";

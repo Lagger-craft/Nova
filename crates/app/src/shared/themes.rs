@@ -38,7 +38,7 @@ pub enum Source {
     Gentle,
     /// `<agent dir>/themes/`.
     Pi,
-    /// The app's own themes: `<data dir>/gentle-shell-gpui/themes/` and the
+    /// The app's own themes: `<data dir>/nova/themes/` and the
     /// examples it ships. They may carry a backdrop (`background`), which
     /// Pi's strict theme schema would reject, so they don't live in Pi's folder.
     App,

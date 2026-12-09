@@ -189,7 +189,7 @@ fn remote_player(choice: &Backend) -> Option<PathBuf> {
 
 /// uv and gentle-stream in a backend, the way [`install`] does here: uv
 /// for its machine is downloaded and verified here, copied there, and run
-/// there with everything inside `~/.local/share/gentle-shell-gpui/music`.
+/// there with everything inside `~/.local/share/nova/music`.
 fn remote_install(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let label = choice.label();
     let reach = || format!("{} {label}.", words.error_reach);
@@ -371,7 +371,7 @@ pub fn remove(log: &Log, words: &Words) -> Result<(), String> {
 }
 
 /// [`remove`] in a backend: what the app installed under
-/// `~/.local/share/gentle-shell-gpui/music` there.
+/// `~/.local/share/nova/music` there.
 fn remote_remove(choice: &Backend, log: &Log, words: &Words) -> Result<(), String> {
     let music = format!(
         "{}/music",

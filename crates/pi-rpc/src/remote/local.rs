@@ -1,5 +1,5 @@
 //! Reaching this machine's own server, the one that runs this account's
-//! agents, local tabs included: the app runs the `gentle-shell-server` it
+//! agents, local tabs included: the app runs the `nova-server` it
 //! ships with as `stdio`, which joins the server (starting it when none
 //! runs) and passes bytes both ways, as over SSH but without it. A server
 //! older than the app is stopped and started again from the app's own
@@ -127,7 +127,7 @@ fn attempt(program: &Path, env: &[(String, OsString)]) -> Result<(Connection, Va
             let said = said.lock().unwrap().trim().to_string();
             let last = said.lines().last().unwrap_or("it said nothing");
             Err(anyhow!(Unreachable(format!(
-                "this machine's gentle-shell-server did not answer: {last}"
+                "this machine's nova-server did not answer: {last}"
             ))))
         }
     }

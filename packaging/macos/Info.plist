@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Gentle Shell</string>
+	<string>Nova</string>
 	<key>CFBundleName</key>
-	<string>Gentle Shell</string>
+	<string>Nova</string>
 	<key>CFBundleExecutable</key>
-	<string>gentle-shell-gpui</string>
+	<string>nova</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.ismaelosuna7824.gentle-shell-gpui</string>
+	<string>io.github.ismaelosuna7824.nova</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>

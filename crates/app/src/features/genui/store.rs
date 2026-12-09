@@ -1,5 +1,5 @@
 //! What generative UI keeps in the app's data folder
-//! (`<data>/gentle-shell-gpui/`): saved templates, one JSON file each in
+//! (`<data>/nova/`): saved templates, one JSON file each in
 //! `genui-templates/` (format in `gentle_core::genui::template`), and the
 //! surfaces pinned per conversation in `genui-pins.json`
 //! (`{"sessions": {"<session file>": ["id", …]}}`).

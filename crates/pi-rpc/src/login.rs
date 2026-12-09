@@ -158,10 +158,8 @@ impl LoginHelper {
             Some(bundled) => bundled.node.clone(),
             None => resolve_node(&spec.cwd)?,
         };
-        let script = std::env::temp_dir().join(format!(
-            "gentle-shell-gpui-login-{}.mjs",
-            env!("CARGO_PKG_VERSION")
-        ));
+        let script =
+            std::env::temp_dir().join(format!("nova-login-{}.mjs", env!("CARGO_PKG_VERSION")));
         if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
             std::fs::write(&script, SCRIPT)?;
         }

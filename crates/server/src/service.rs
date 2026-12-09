@@ -6,7 +6,7 @@
 //!   account is logged out.
 //! - macOS: a launchd agent in `~/Library/LaunchAgents`, at login, kept
 //!   alive.
-//! - Windows: `gentle-shell-server start` in the account's `Run` key, at
+//! - Windows: `nova-server start` in the account's `Run` key, at
 //!   sign-in. No administrator is needed for any of them.
 
 use std::path::{Path, PathBuf};
@@ -23,11 +23,11 @@ use crate::local;
 use crate::paths::{self, Paths};
 
 /// The systemd user unit (Linux).
-const UNIT: &str = "gentle-shell-server.service";
+const UNIT: &str = "nova-server.service";
 /// The launchd agent's label (macOS).
 const LABEL: &str = "dev.gentle-shell.server";
 /// The `Run` value (Windows).
-const RUN_VALUE: &str = "Gentle Shell Server";
+const RUN_VALUE: &str = "Nova Server";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// How long the server may take to answer a client here.
@@ -178,9 +178,9 @@ pub fn status(paths: &Paths) -> Result<()> {
         match (web.on, web.error) {
             (false, _) => {}
             (true, Some(error)) => println!("phone access: not serving ({error})"),
-            (true, None) => println!(
-                "phone access: serving; `gentle-shell-server phone-url` says how to reach it"
-            ),
+            (true, None) => {
+                println!("phone access: serving; `nova-server phone-url` says how to reach it")
+            }
         }
     }
     Ok(())
@@ -192,14 +192,14 @@ pub fn status(paths: &Paths) -> Result<()> {
 pub fn phone_url(paths: &Paths) -> Result<()> {
     let connection = connect(paths).map_err(|error| {
         anyhow!(
-            "no server runs here ({error:#}); `gentle-shell-server start --web` starts one \
+            "no server runs here ({error:#}); `nova-server start --web` starts one \
              serving the phone"
         )
     })?;
     let web = web_status(&connection)?;
     if !web.on {
         bail!(
-            "phone access is off; start the server with --web, or switch it on in Gentle Shell \
+            "phone access is off; start the server with --web, or switch it on in Nova \
              Desktop under Configuration > Remote access > Tailnet > Phone access"
         );
     }
@@ -245,7 +245,7 @@ fn web_status(connection: &Connection) -> Result<relay::WebStatus> {
 /// every list a person sees.
 pub fn list(paths: &Paths, json: bool) -> Result<()> {
     let connection = connect(paths).map_err(|error| {
-        anyhow!("no server runs here ({error:#}); `gentle-shell-server start` starts one")
+        anyhow!("no server runs here ({error:#}); `nova-server start` starts one")
     })?;
     connection.send(&json!({"type": "list"}))?;
     let listed = loop {
@@ -448,7 +448,7 @@ fn unit_text(exe: &Path, args: &[String], log: &Path) -> String {
     let log = log.display();
     format!(
         "[Unit]\n\
-         Description=Gentle Shell server (agent sessions for Gentle Shell Desktop)\n\
+         Description=Nova server (agent sessions for Nova Desktop)\n\
          \n\
          [Service]\n\
          ExecStart={command}\n\
@@ -619,13 +619,13 @@ mod tests {
 
     #[test]
     fn the_unit_runs_the_installed_binary_with_its_options_logs_and_restarts_it() {
-        let exe = Path::new("/home/me/.local/bin/gentle-shell-server");
-        let log = Path::new("/home/me/.local/state/gentle-shell-server/server.log");
+        let exe = Path::new("/home/me/.local/bin/nova-server");
+        let log = Path::new("/home/me/.local/state/nova-server/server.log");
         let text = unit_text(exe, &[], log);
-        assert!(text.contains("ExecStart=\"/home/me/.local/bin/gentle-shell-server\" run\n"));
-        assert!(text.contains(
-            "StandardOutput=append:/home/me/.local/state/gentle-shell-server/server.log\n"
-        ));
+        assert!(text.contains("ExecStart=\"/home/me/.local/bin/nova-server\" run\n"));
+        assert!(
+            text.contains("StandardOutput=append:/home/me/.local/state/nova-server/server.log\n")
+        );
         assert!(text.contains("StandardError=append:"));
         assert!(text.contains("Restart=on-failure"));
         assert!(text.contains("WantedBy=default.target"));
@@ -637,13 +637,10 @@ mod tests {
 
     #[test]
     fn the_launch_agent_runs_the_server_with_its_options_and_logs() {
-        let args = [
-            "/Users/me/.local/bin/gentle-shell-server".to_string(),
-            "run".into(),
-        ]
-        .into_iter()
-        .chain(options().args())
-        .collect::<Vec<_>>();
+        let args = ["/Users/me/.local/bin/nova-server".to_string(), "run".into()]
+            .into_iter()
+            .chain(options().args())
+            .collect::<Vec<_>>();
         let text = plist_text(&args, Path::new("/Users/me/Library/A & B/server.log"));
         assert!(text.contains("<string>dev.gentle-shell.server</string>"));
         assert!(text.contains("<string>--tailnet=47471</string>"));
@@ -653,12 +650,10 @@ mod tests {
 
     #[test]
     fn the_run_key_starts_the_server_detached() {
-        let exe = Path::new(
-            r"C:\Users\Ana Li\AppData\Local\Programs\gentle-shell-server\gentle-shell-server.exe",
-        );
+        let exe = Path::new(r"C:\Users\Ana Li\AppData\Local\Programs\nova-server\nova-server.exe");
         assert_eq!(
             run_line(exe, &["--tailnet=47471".into()]),
-            r#""C:\Users\Ana Li\AppData\Local\Programs\gentle-shell-server\gentle-shell-server.exe" start --tailnet=47471"#
+            r#""C:\Users\Ana Li\AppData\Local\Programs\nova-server\nova-server.exe" start --tailnet=47471"#
         );
         assert_eq!(
             strip_verbatim(Path::new(r"\\?\C:\Tools\gss.exe")),

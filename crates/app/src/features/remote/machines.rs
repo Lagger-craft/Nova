@@ -5,7 +5,7 @@
 //! saves it in `<remote>/machines.json` (`gentle_core::remote_machines`),
 //! next to `identity.key`, the key this computer is known by as a host and
 //! as a device alike. Or it is added by its SSH or tailnet address, when it
-//! runs `gentle-shell-server`: this computer's `ssh` reaches it
+//! runs `nova-server`: this computer's `ssh` reaches it
 //! (`pi_rpc::remote::ssh`), or a TCP connection over Tailscale
 //! (`pi_rpc::remote::tailnet`), and sessions can be started there too
 //! ([`open_session`]). While the app is open each machine is kept
@@ -522,7 +522,7 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
             _ => match message["message"].as_str() {
                 // A server from before folders could be browsed.
                 Some(why) if why.starts_with("unknown message type") => Err(format!(
-                    "{}'s gentle-shell-server can't list folders yet: update it there.",
+                    "{}'s nova-server can't list folders yet: update it there.",
                     machine.saved.name
                 )),
                 Some(why) => Err(why.to_string()),
@@ -883,7 +883,7 @@ pub fn make_host(fingerprint: &str, cx: &mut App) -> Result<(), String> {
 }
 
 /// Start a session in `folder` on the machine whose key is `fingerprint`
-/// (one running `gentle-shell-server`); it opens as a tab once started.
+/// (one running `nova-server`); it opens as a tab once started.
 /// Why not, when it can't be asked.
 pub fn open_session(fingerprint: &str, folder: &str, cx: &mut App) -> Result<(), String> {
     let folder = folder.trim();
@@ -952,7 +952,7 @@ pub fn close(
 }
 
 /// Whether the machine whose key is `fingerprint` runs
-/// `gentle-shell-server` (this machine's, or one reached over SSH or the
+/// `nova-server` (this machine's, or one reached over SSH or the
 /// tailnet), whose closed sessions can be brought back.
 pub fn is_server(fingerprint: &str, cx: &App) -> bool {
     cx.try_global::<Remote>().is_some_and(|remote| {
@@ -965,7 +965,7 @@ pub fn is_server(fingerprint: &str, cx: &App) -> bool {
 }
 
 /// List the folder `path` (empty or `~`: the home) on the machine whose key
-/// is `fingerprint`, one running `gentle-shell-server`. The answer comes on
+/// is `fingerprint`, one running `nova-server`. The answer comes on
 /// the receiver; it closes unanswered when the connection drops. Why not,
 /// when it can't be asked.
 pub fn browse(
@@ -1046,7 +1046,7 @@ pub(super) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String>
                 .find(|machine| machine.saved.is_this_machine())
         })
         .and_then(|machine| machine.connection.clone())
-        .ok_or("this machine's gentle-shell-server isn't connected")?
+        .ok_or("this machine's nova-server isn't connected")?
         .send(message)
         .map_err(|err| format!("{err:#}"))
 }
@@ -1401,7 +1401,7 @@ fn pair(link: &str, device: &str, cx: &mut App) {
 }
 
 /// Add the machine at `address` (SSH, or `tailscale://`), which runs
-/// `gentle-shell-server`, once this computer reaches it.
+/// `nova-server`, once this computer reaches it.
 fn add_server(address: &ServerAddress, cx: &mut App) {
     let machines = &mut cx.global_mut::<Remote>().machines;
     if machines.adding {

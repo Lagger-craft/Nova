@@ -1,4 +1,4 @@
-//! `gentle-shell-server stdio`: what SSH runs for Gentle Shell Desktop. It
+//! `nova-server stdio`: what SSH runs for Nova. It
 //! joins the account's server ([`local::connect`]), starting the server in
 //! the background when none answers, and passes bytes both ways until
 //! either side closes. It never reads the relay itself: the Desktop and the

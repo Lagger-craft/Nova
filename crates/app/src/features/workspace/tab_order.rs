@@ -37,7 +37,7 @@ pub fn set_choice(choice: TabOrder, cx: &mut App) {
         return;
     };
     if let Err(err) = themes::write_key(&path, TabOrder::SETTINGS_KEY, choice.to_json()) {
-        eprintln!("gentle-shell-gpui: could not save the tab order: {err}");
+        eprintln!("nova: could not save the tab order: {err}");
     }
 }
 

@@ -182,7 +182,7 @@ mod tests {
         zip.add_directory("Gentle Shell.app/Contents/MacOS/", options)
             .unwrap();
         zip.start_file(
-            "Gentle Shell.app/Contents/MacOS/gentle-shell-gpui",
+            "Gentle Shell.app/Contents/MacOS/nova",
             options.unix_permissions(0o755),
         )
         .unwrap();
@@ -200,7 +200,7 @@ mod tests {
         let text = Extraction::english();
         let out = dir.join("out");
         extract_zip(&archive, &out, &text).unwrap();
-        let binary = out.join("Gentle Shell.app/Contents/MacOS/gentle-shell-gpui");
+        let binary = out.join("Gentle Shell.app/Contents/MacOS/nova");
         assert_eq!(fs::read(&binary).unwrap(), b"binary");
         #[cfg(unix)]
         {
@@ -330,12 +330,8 @@ mod tests {
             header.set_size(6);
             header.set_mode(0o755);
             header.set_cksum();
-            tar.append_data(
-                &mut header,
-                "gentle-shell-gpui-0.2.0/gentle-shell-gpui",
-                &b"binary"[..],
-            )
-            .unwrap();
+            tar.append_data(&mut header, "nova-0.2.0/nova", &b"binary"[..])
+                .unwrap();
             tar.into_inner().unwrap().finish().unwrap();
         }
         let out = dir.join("out");

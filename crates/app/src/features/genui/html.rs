@@ -144,7 +144,7 @@ impl HtmlView {
             loads: 0,
             ipc,
             bridge: Bridge::new(
-                "gentle-shell-gpui",
+                "nova",
                 env!("CARGO_PKG_VERSION"),
                 apps::capabilities(json!({})),
                 json!({}),
@@ -698,7 +698,7 @@ impl HtmlView {
             f64::from(f32::from(area.size.width)),
             f64::from(f32::from(area.size.height)),
             locale.as_deref(),
-            concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION")),
+            concat!("nova/", env!("CARGO_PKG_VERSION")),
         );
         if let Some(message) = self.bridge.set_context(context) {
             self.post(&message, cx);

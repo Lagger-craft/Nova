@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::native;
 
-/// `gentle-shell-gpui --screen <args>`: the exit code (1 for an error, 2
+/// `nova --screen <args>`: the exit code (1 for an error, 2
 /// for bad arguments, 124 for a timeout).
 pub fn run(args: Vec<String>) -> i32 {
     let op = match parse_args(&args) {

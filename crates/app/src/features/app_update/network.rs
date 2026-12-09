@@ -12,7 +12,7 @@ use super::{Phase, Problem, Words, fail};
 
 const RELEASES_API: &str =
     "https://api.github.com/repos/Gentleman-Programming/gentle-shell-gpui/releases";
-const USER_AGENT: &str = concat!("gentle-shell-gpui/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("nova/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn agent(download: bool) -> ureq::Agent {

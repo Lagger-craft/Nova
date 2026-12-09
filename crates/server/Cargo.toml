@@ -1,5 +1,5 @@
 [package]
-name = "gentle-shell-server"
+name = "nova-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 # machines without a desktop (a build box, a cloud VM). Its own crate because
 # the app links GPUI, which needs a display stack a server doesn't have.
 [[bin]]
-name = "gentle-shell-server"
+name = "nova-server"
 path = "src/main.rs"
 
 [dependencies]

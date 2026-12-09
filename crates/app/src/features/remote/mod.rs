@@ -1,7 +1,7 @@
 //! Remote access: this machine as a host other machines reach. On or off,
 //! where it listens and the address others dial live in Configuration →
 //! Remote access and in the app's `settings.json` (`remoteHost`, modeled by
-//! `gentle_core::remote_host`). This machine's `gentle-shell-server` hosts:
+//! `gentle_core::remote_host`). This machine's `nova-server` hosts:
 //! the app gives it the setting whenever it connects and when it changes,
 //! asks it for pairing codes and its paired devices, and shows what it
 //! answers: a device asking to pair, with the code it shows, waits until
@@ -164,7 +164,7 @@ pub struct Remote {
 
 impl Global for Remote {}
 
-/// The `gentle-shell-server` this app runs for this machine's agents: the
+/// The `nova-server` this app runs for this machine's agents: the
 /// one beside its own program (the installers put it there), else one on
 /// the PATH. With it, what its environment needs: an isolated app
 /// (`GENTLE_SHELL_GPUI_DATA_DIR`) gets a server of its own, in its folder.
@@ -177,9 +177,9 @@ impl Global for Remote {}
 pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std::ffi::OsString)>)>
 {
     let name = if cfg!(windows) {
-        "gentle-shell-server.exe"
+        "nova-server.exe"
     } else {
-        "gentle-shell-server"
+        "nova-server"
     };
     let folder = std::env::current_exe()
         .ok()
@@ -188,7 +188,7 @@ pub(crate) fn this_machine_server() -> anyhow::Result<(PathBuf, Vec<(String, std
         .as_deref()
         .map(|dir| dir.join(name))
         .filter(|program| program.is_file());
-    let program = match beside.or_else(|| pi_rpc::find_program("gentle-shell-server")) {
+    let program = match beside.or_else(|| pi_rpc::find_program("nova-server")) {
         Some(program) => program,
         None if folder
             .as_deref()
@@ -273,7 +273,7 @@ impl Remote {
             None => self
                 .setting
                 .enabled
-                .then_some("this machine's gentle-shell-server isn't connected"),
+                .then_some("this machine's nova-server isn't connected"),
         }
     }
 

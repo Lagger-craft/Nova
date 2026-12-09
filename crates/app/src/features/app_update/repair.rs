@@ -1,4 +1,4 @@
-//! Bringing back a missing `gentle-shell-server`. An app updated by an
+//! Bringing back a missing `nova-server`. An app updated by an
 //! updater that replaced only its program (0.1.31's, on Windows and Linux)
 //! has no server beside it, and local tabs run their agents only there.
 //! Once per run, such an installed app with a stable version downloads its
@@ -22,7 +22,7 @@ use super::{BINARY, CURRENT, Problem, Words, fail};
 
 const NOT_PLACED: &str = "Couldn't put the server beside the app";
 
-/// The `gentle-shell-server` this app brought beside itself, tried once per
+/// The `nova-server` this app brought beside itself, tried once per
 /// run, the first time none is found; why not otherwise, as a tab says it.
 /// Blocking: call it off the UI thread.
 pub fn repair_server() -> Result<PathBuf, String> {
@@ -143,11 +143,11 @@ mod tests {
     use super::*;
 
     const VERSION: &str = "1.2.3";
-    const ASSET: &str = "gentle-shell-gpui-1.2.3-linux-x86_64.tar.gz";
+    const ASSET: &str = "nova-1.2.3-linux-x86_64.tar.gz";
 
     /// A Linux release archive holding the app and, beside it, the server.
     fn linux_archive(dir: &Path) -> Vec<u8> {
-        let payload = Path::new("gentle-shell-gpui-1.2.3").join(BINARY);
+        let payload = Path::new("nova-1.2.3").join(BINARY);
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
             flate2::Compression::default(),
@@ -272,7 +272,7 @@ mod tests {
         let (dir, exe) = installed("repair-never");
         let work = temp_dir("repair-never-work");
         let bundle = Path::new("/Applications/Gentle Shell.app/Contents/MacOS").join(BINARY);
-        let build = Path::new("/src/gentle-shell-gpui/target/release").join(BINARY);
+        let build = Path::new("/src/nova/target/release").join(BINARY);
         for (exe, version, os) in [
             (bundle.as_path(), VERSION, "macos"),
             (exe.as_path(), "0.0.0", "linux"),

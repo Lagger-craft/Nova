@@ -40,6 +40,6 @@ pub fn set_enabled(enabled: bool, cx: &mut App) {
         && let Err(err) =
             crate::shared::themes::write_key(&path, SETTINGS_KEY, VimKeys { enabled }.to_json())
     {
-        eprintln!("gentle-shell-gpui: could not save vim keys setting: {err}");
+        eprintln!("nova: could not save vim keys setting: {err}");
     }
 }

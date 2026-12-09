@@ -32,6 +32,7 @@ pub mod genui;
 pub mod git;
 pub mod glass;
 pub mod header_layout;
+pub mod hotkey;
 pub mod hydration;
 pub mod ides;
 pub mod image_viewer;

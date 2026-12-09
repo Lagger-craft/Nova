@@ -21,7 +21,7 @@ al hablar y atajo SUPER+Z para hablar directamente.
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
-| T1 | S6, S1 | inline | — |
+| T1 | S6, S1 | inline+worker | 5f11132 |
 | T2 | S1, S7 | inline | — |
 | T3 | S7, S8 | worker | — |
 | T4 | S5 | worker | — |
@@ -59,3 +59,4 @@ Referencia de port para T3-T6, extraída con evidencia path:line del repo Ana:
 - L6 — Evidencia: fork clonado en /home/lagger/Projects/IA-Local/Nova @ a616fc7; workspace = crates/{core,pi-rpc,app,server}, ~314k líneas Rust.
 - L7 — Toolchain: sin sudo disponible (pidió contraseña) → rustup en ~/.cargo (cargo 1.100.1, edition 2024 OK); deps del sistema verificadas con pkg-config (wayland-client/xkbcommon/webkit2gtk-4.1/gtk3/gstreamer/vulkan/fontconfig/freetype: todas OK).
 - L8 — Explorer completó el mapa de Ana (providers/voz/overlay/turn engine) — ver sección Porting reference.
+- L9 — T1 completo: rebrand a Nova (127 rutas) commit 5f11132 en rama `nova-core`; fmt+clippy+build+2539 tests en verde. Corte de 1108 líneas autorizadas >400: es una unidad mecánica de rebranding (una conducta), boundary registrado aquí; forma de publishing al elegirla. Follow-ups sin tocar (por contrato): wordmark pixel-art del banner, docs/**, GENTLE_SHELL_SERVER_REPO del installer (apunta upstream), launcher-v1.desktop congelado, design_tokens.rs.

@@ -1,0 +1,1191 @@
+//! Pure, network-free LLM client core ported from Ana's `config.py` and
+//! `client.py`: strict TOML providers, environment-only key resolution,
+//! request builders for both wire dialects and an incremental SSE parser.
+//!
+//! Transport and tool execution are deliberately absent: T7 owns them.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Configuration errors: bad TOML, invalid provider definitions, missing keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmError {
+    message: String,
+}
+
+impl LlmError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for LlmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LlmError {}
+
+/// Wire dialect of a provider. Only these two are supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ApiStyle {
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "anthropic")]
+    Anthropic,
+}
+
+/// One `[providers.<name>]` table. Key names never carry secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderConfig {
+    pub base_url: String,
+    pub api_style: ApiStyle,
+    pub api_key_env: String,
+    pub default_model: String,
+}
+
+/// Parsed and validated Ana config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub default_provider: String,
+    pub providers: BTreeMap<String, ProviderConfig>,
+    pub system_prompt: Option<String>,
+}
+
+// `deny_unknown_fields` is the Rust counterpart of config.py's explicit
+// known-key sets: a typo is an error, never a silently ignored setting.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    default_provider: String,
+    #[serde(default)]
+    providers: BTreeMap<String, RawProvider>,
+    #[serde(default)]
+    system_prompt: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProvider {
+    #[serde(default)]
+    base_url: String,
+    #[serde(default = "default_api_style")]
+    api_style: ApiStyle,
+    #[serde(default)]
+    api_key_env: String,
+    #[serde(default)]
+    default_model: String,
+}
+
+fn default_api_style() -> ApiStyle {
+    ApiStyle::Chat
+}
+
+fn known_providers(providers: &BTreeMap<String, ProviderConfig>) -> String {
+    if providers.is_empty() {
+        "(none)".into()
+    } else {
+        providers.keys().cloned().collect::<Vec<_>>().join(", ")
+    }
+}
+
+impl Config {
+    /// Parse a TOML document, rejecting unknown keys and wrong types.
+    pub fn parse(input: &str) -> Result<Self, LlmError> {
+        let raw: RawConfig = toml::from_str(input)
+            .map_err(|e| LlmError::new(format!("invalid config TOML: {e}")))?;
+        let mut providers = BTreeMap::new();
+        for (name, provider) in raw.providers {
+            if provider.base_url.is_empty() {
+                return Err(LlmError::new(format!(
+                    "provider '{name}': base_url is required"
+                )));
+            }
+            providers.insert(
+                name,
+                ProviderConfig {
+                    base_url: provider.base_url,
+                    api_style: provider.api_style,
+                    api_key_env: provider.api_key_env,
+                    default_model: provider.default_model,
+                },
+            );
+        }
+        if !providers.contains_key(&raw.default_provider) {
+            return Err(LlmError::new(format!(
+                "provider '{}' is not defined in the config (known: {})",
+                raw.default_provider,
+                known_providers(&providers)
+            )));
+        }
+        Ok(Self {
+            default_provider: raw.default_provider,
+            providers,
+            system_prompt: raw.system_prompt,
+        })
+    }
+
+    /// Named provider, or the default when `name` is `None`.
+    pub fn provider(&self, name: Option<&str>) -> Result<&ProviderConfig, LlmError> {
+        let key = name.unwrap_or(&self.default_provider);
+        self.providers.get(key).ok_or_else(|| {
+            LlmError::new(format!(
+                "provider '{key}' is not defined in the config (known: {})",
+                known_providers(&self.providers)
+            ))
+        })
+    }
+
+    /// Resolve the API key from the process environment at call time.
+    pub fn resolve_key(&self, provider: &ProviderConfig) -> Result<Option<String>, LlmError> {
+        self.resolve_key_with(provider, |name| std::env::var(name).ok())
+    }
+
+    /// Same semantics as [`Self::resolve_key`] with an injected lookup,
+    /// so callers and tests can control the environment without mutating it.
+    pub fn resolve_key_with<F>(
+        &self,
+        provider: &ProviderConfig,
+        lookup: F,
+    ) -> Result<Option<String>, LlmError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if provider.api_key_env.is_empty() {
+            return Ok(None);
+        }
+        let value = lookup(&provider.api_key_env).filter(|value| !value.is_empty());
+        value.map(Some).ok_or_else(|| {
+            let name = self
+                .providers
+                .iter()
+                .find(|(_, configured)| *configured == provider)
+                .map(|(name, _)| name.as_str())
+                .unwrap_or("unknown");
+            LlmError::new(format!(
+                "provider '{}': environment variable {} is not set. Export it, then try again.",
+                name, provider.api_key_env
+            ))
+        })
+    }
+}
+
+/// One history entry. Assistant tool calls and tool results are enough for
+/// later rounds to compose; executing the tools belongs to T7.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    User(String),
+    Assistant {
+        text: String,
+        tool_calls: Vec<ToolCall>,
+    },
+    ToolResult {
+        tool_call_id: String,
+        content: String,
+    },
+}
+
+/// A normalized tool call shared by requests and stream events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+/// A ready-to-send request: no HTTP client is involved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+fn chat_message(message: &Message) -> Value {
+    match message {
+        Message::User(text) => json!({ "role": "user", "content": text }),
+        Message::Assistant { text, tool_calls } if tool_calls.is_empty() => {
+            json!({ "role": "assistant", "content": text })
+        }
+        Message::Assistant { text, tool_calls } => {
+            let calls: Vec<Value> = tool_calls
+                .iter()
+                .map(|call| {
+                    let arguments =
+                        serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".into());
+                    json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": { "name": call.name, "arguments": arguments },
+                    })
+                })
+                .collect();
+            let content = if text.is_empty() {
+                Value::Null
+            } else {
+                Value::String(text.clone())
+            };
+            json!({ "role": "assistant", "content": content, "tool_calls": calls })
+        }
+        Message::ToolResult {
+            tool_call_id,
+            content,
+        } => json!({
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": content,
+        }),
+    }
+}
+
+fn anthropic_message(message: &Message) -> Value {
+    match message {
+        Message::User(text) => json!({ "role": "user", "content": text }),
+        Message::Assistant { text, tool_calls } if tool_calls.is_empty() => {
+            json!({ "role": "assistant", "content": text })
+        }
+        Message::Assistant { text, tool_calls } => {
+            let mut blocks = Vec::new();
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+            for call in tool_calls {
+                blocks.push(json!({
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.name,
+                    "input": call.arguments,
+                }));
+            }
+            json!({ "role": "assistant", "content": blocks })
+        }
+        Message::ToolResult {
+            tool_call_id,
+            content,
+        } => json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": tool_call_id,
+                "content": content,
+            }],
+        }),
+    }
+}
+
+fn auth_headers(api_key: Option<&str>, anthropic: bool) -> Vec<(String, String)> {
+    let mut headers = vec![("Content-Type".into(), "application/json".into())];
+    if let Some(key) = api_key {
+        if anthropic {
+            headers.push(("x-api-key".into(), key.into()));
+            headers.push(("anthropic-version".into(), DEFAULT_ANTHROPIC_VERSION.into()));
+        } else {
+            headers.push(("Authorization".into(), format!("Bearer {key}")));
+        }
+    }
+    headers
+}
+
+/// Build the endpoint, headers and JSON body for one provider dialect.
+pub fn build_request(
+    provider: &ProviderConfig,
+    api_key: Option<&str>,
+    messages: &[Message],
+    model: &str,
+    system: Option<&str>,
+    tools: Option<&[Value]>,
+) -> Request {
+    let base = provider.base_url.trim_end_matches('/');
+    let anthropic = provider.api_style == ApiStyle::Anthropic;
+    let serialized: Vec<Value> = messages
+        .iter()
+        .map(|message| {
+            if anthropic {
+                anthropic_message(message)
+            } else {
+                chat_message(message)
+            }
+        })
+        .collect();
+    let mut body = json!({ "model": model, "messages": serialized, "stream": true });
+    if let Some(system) = system.filter(|text| !text.is_empty()) {
+        if anthropic {
+            body["system"] = json!(system);
+        } else {
+            body["messages"]
+                .as_array_mut()
+                .expect("messages is an array")
+                .insert(0, json!({ "role": "system", "content": system }));
+        }
+    }
+    if let Some(tools) = tools.filter(|specs| !specs.is_empty()) {
+        body["tools"] = json!(tools);
+    }
+    Request {
+        method: "POST",
+        url: if anthropic {
+            format!("{base}/messages")
+        } else {
+            format!("{base}/chat/completions")
+        },
+        headers: auth_headers(api_key, anthropic),
+        body,
+    }
+}
+
+/// Normalized stream event for both dialects.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamEvent {
+    TextDelta(String),
+    Reasoning(String),
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    Finish {
+        finish_reason: String,
+    },
+}
+
+#[derive(Debug, Default)]
+struct PendingCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+/// ana/client.py's argument fallback: keep malformed fragments inspectable
+/// instead of failing the whole stream.
+fn parse_tool_args(raw: &str) -> Value {
+    match serde_json::from_str::<Value>(if raw.is_empty() { "{}" } else { raw }) {
+        Ok(value) if value.is_object() => value,
+        Ok(value) => json!({ "__value__": value }),
+        Err(_) => json!({ "__raw__": raw }),
+    }
+}
+
+fn tool_event(slot: PendingCall) -> StreamEvent {
+    StreamEvent::ToolCall {
+        id: if slot.id.is_empty() {
+            "0".into()
+        } else {
+            slot.id
+        },
+        name: slot.name,
+        arguments: parse_tool_args(&slot.args),
+    }
+}
+
+fn event_index(event: &Value) -> usize {
+    event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize
+}
+
+/// Incremental SSE parser: feed arbitrary chunks, collect whole events.
+#[derive(Debug)]
+pub struct SseParser {
+    style: ApiStyle,
+    buffer: String,
+    calls: BTreeMap<usize, PendingCall>,
+    finish_reason: Option<String>,
+    closed: bool,
+}
+
+impl SseParser {
+    pub fn new(style: ApiStyle) -> Self {
+        Self {
+            style,
+            buffer: String::new(),
+            calls: BTreeMap::new(),
+            finish_reason: None,
+            closed: false,
+        }
+    }
+
+    pub fn ingest(&mut self, chunk: &str) -> Result<Vec<StreamEvent>, LlmError> {
+        self.buffer.push_str(chunk);
+        let mut events = Vec::new();
+        while let Some(end) = self.buffer.find('\n') {
+            let line: String = self.buffer.drain(..=end).collect();
+            self.consume_line(line.trim(), &mut events)?;
+        }
+        Ok(events)
+    }
+
+    /// Flush a trailing unterminated line and finalize the stream.
+    pub fn end(&mut self) -> Result<Vec<StreamEvent>, LlmError> {
+        let mut events = Vec::new();
+        let tail = self.buffer.trim().to_owned();
+        self.buffer.clear();
+        if !tail.is_empty() {
+            self.consume_line(&tail, &mut events)?;
+        }
+        self.close(&mut events);
+        Ok(events)
+    }
+
+    fn consume_line(&mut self, line: &str, events: &mut Vec<StreamEvent>) -> Result<(), LlmError> {
+        if line.is_empty()
+            || line.starts_with(':')
+            || line.starts_with("event:")
+            || line.starts_with("id:")
+        {
+            return Ok(());
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            return Ok(());
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || self.closed {
+            return Ok(());
+        }
+        if payload == "[DONE]" {
+            self.close(events);
+            return Ok(());
+        }
+        let event: Value = serde_json::from_str(payload)
+            .map_err(|e| LlmError::new(format!("malformed SSE chunk from provider: {e}")))?;
+        if let Some(error) = event.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+                .unwrap_or_default();
+            return Err(LlmError::new(if message.is_empty() {
+                format!("provider error: {event}")
+            } else {
+                format!("provider error: {message}")
+            }));
+        }
+        match self.style {
+            ApiStyle::Chat => self.chat_event(&event, events),
+            ApiStyle::Anthropic => self.anthropic_event(&event, events),
+        }
+        Ok(())
+    }
+
+    fn chat_event(&mut self, event: &Value, events: &mut Vec<StreamEvent>) {
+        let Some(choice) = event
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+        else {
+            return;
+        };
+        let delta = choice.get("delta");
+        let reasoning = delta
+            .and_then(|d| d.get("reasoning").or_else(|| d.get("reasoning_content")))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty());
+        if let Some(text) = reasoning {
+            events.push(StreamEvent::Reasoning(text.into()));
+        }
+        let text = delta
+            .and_then(|d| d.get("content"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty());
+        if let Some(text) = text {
+            events.push(StreamEvent::TextDelta(text.into()));
+        }
+        if let Some(calls) = delta
+            .and_then(|d| d.get("tool_calls"))
+            .and_then(Value::as_array)
+        {
+            for call in calls {
+                let slot = self.calls.entry(event_index(call)).or_default();
+                if let Some(id) = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
+                    slot.id = id.into();
+                }
+                if let Some(function) = call.get("function") {
+                    if let Some(name) = function
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                    {
+                        slot.name = name.into();
+                    }
+                    if let Some(args) = function.get("arguments").and_then(Value::as_str) {
+                        slot.args.push_str(args);
+                    }
+                }
+            }
+        }
+        if let Some(reason) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+        {
+            self.finish_reason = Some(reason.into());
+        }
+    }
+
+    fn anthropic_event(&mut self, event: &Value, events: &mut Vec<StreamEvent>) {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "content_block_start" => {
+                let block = event.get("content_block");
+                if block.and_then(|b| b.get("type")).and_then(Value::as_str) == Some("tool_use") {
+                    let slot = self.calls.entry(event_index(event)).or_default();
+                    slot.id = block
+                        .and_then(|b| b.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into();
+                    slot.name = block
+                        .and_then(|b| b.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into();
+                }
+            }
+            "content_block_delta" => {
+                let delta = event.get("delta");
+                let delta_kind = delta
+                    .and_then(|d| d.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match delta_kind {
+                    "thinking_delta" => {
+                        let thinking = delta
+                            .and_then(|d| d.get("thinking"))
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty());
+                        if let Some(text) = thinking {
+                            events.push(StreamEvent::Reasoning(text.into()));
+                        }
+                    }
+                    "text_delta" => {
+                        let text = delta
+                            .and_then(|d| d.get("text"))
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty());
+                        if let Some(text) = text {
+                            events.push(StreamEvent::TextDelta(text.into()));
+                        }
+                    }
+                    "input_json_delta" => {
+                        let part = delta
+                            .and_then(|d| d.get("partial_json"))
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty());
+                        if let Some(part) = part
+                            && let Some(slot) = self.calls.get_mut(&event_index(event))
+                        {
+                            slot.args.push_str(part);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                if let Some(slot) = self.calls.remove(&event_index(event)) {
+                    events.push(tool_event(slot));
+                }
+            }
+            "message_delta" => {
+                let reason = event
+                    .get("delta")
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty());
+                if let Some(reason) = reason {
+                    self.finish_reason = Some(reason.into());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close(&mut self, events: &mut Vec<StreamEvent>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        for (_, slot) in std::mem::take(&mut self.calls) {
+            events.push(tool_event(slot));
+        }
+        let default = if self.style == ApiStyle::Chat {
+            "stop"
+        } else {
+            "end_turn"
+        };
+        events.push(StreamEvent::Finish {
+            finish_reason: self.finish_reason.take().unwrap_or_else(|| default.into()),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = r#"
+default_provider = "local"
+system_prompt = "You are Ana."
+
+[providers.local]
+base_url = "http://127.0.0.1:11434/v1"
+api_style = "chat"
+api_key_env = ""
+default_model = "qwen3:8b"
+
+[providers.cloud]
+base_url = "https://api.anthropic.com/v1/"
+api_style = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+default_model = "claude"
+"#;
+
+    fn parsed() -> Config {
+        Config::parse(TEXT).expect("valid config")
+    }
+
+    fn error(input: &str) -> String {
+        Config::parse(input)
+            .expect_err("must reject invalid config")
+            .to_string()
+    }
+
+    fn local() -> ProviderConfig {
+        parsed().provider(Some("local")).unwrap().clone()
+    }
+
+    fn cloud() -> ProviderConfig {
+        parsed().provider(Some("cloud")).unwrap().clone()
+    }
+
+    fn data(value: Value) -> String {
+        format!("data: {value}\n\n")
+    }
+
+    fn feed<S: AsRef<str>>(style: ApiStyle, chunks: &[S]) -> Vec<StreamEvent> {
+        let mut parser = SseParser::new(style);
+        let mut events = Vec::new();
+        for chunk in chunks {
+            events.extend(parser.ingest(chunk.as_ref()).expect("valid SSE chunk"));
+        }
+        events.extend(parser.end().expect("valid SSE end"));
+        events
+    }
+
+    #[test]
+    fn valid_config_keeps_providers_prompt_and_default() {
+        let cfg = parsed();
+        assert_eq!(cfg.default_provider, "local");
+        assert_eq!(cfg.system_prompt.as_deref(), Some("You are Ana."));
+        assert_eq!(cfg.providers.len(), 2);
+        assert_eq!(cfg.provider(None).unwrap().default_model, "qwen3:8b");
+        let cloud = cfg.provider(Some("cloud")).unwrap();
+        assert_eq!(cloud.api_style, ApiStyle::Anthropic);
+        assert_eq!(cloud.api_key_env, "ANTHROPIC_API_KEY");
+    }
+
+    #[test]
+    fn minimal_config_defaults_are_lenient() {
+        let cfg = Config::parse(
+            "default_provider = \"x\"\n[providers.x]\nbase_url = \"http://localhost\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.system_prompt, None);
+        let p = cfg.provider(None).unwrap();
+        assert_eq!(p.api_style, ApiStyle::Chat);
+        assert_eq!(p.api_key_env, "");
+        assert_eq!(p.default_model, "");
+    }
+
+    #[test]
+    fn unknown_top_level_and_provider_keys_are_rejected() {
+        assert!(error(&format!("surprise = 1\n{TEXT}")).contains("unknown field"));
+        let extra = TEXT.replace(
+            "default_model = \"qwen3:8b\"",
+            "default_model = \"qwen3:8b\"\nsurprise = 1",
+        );
+        assert!(error(&extra).contains("unknown field"));
+    }
+
+    #[test]
+    fn wrong_types_are_rejected() {
+        let bad = [
+            TEXT.replace("default_provider = \"local\"", "default_provider = 7"),
+            TEXT.replace("system_prompt = \"You are Ana.\"", "system_prompt = 4"),
+            TEXT.replace(
+                "base_url = \"http://127.0.0.1:11434/v1\"",
+                "base_url = [1, 2]",
+            ),
+            TEXT.replace("api_key_env = \"\"", "api_key_env = false"),
+            TEXT.replace("[providers.local]", "providers = 3\n[providers.local]"),
+        ];
+        for input in bad {
+            assert!(Config::parse(&input).is_err(), "accepted: {input}");
+        }
+    }
+
+    #[test]
+    fn api_style_must_be_exactly_chat_or_anthropic() {
+        for style in ["Chat", "claude", "openai", "1"] {
+            let input = TEXT.replace("api_style = \"chat\"", &format!("api_style = \"{style}\""));
+            assert!(Config::parse(&input).is_err(), "accepted api_style {style}");
+        }
+    }
+
+    #[test]
+    fn empty_base_url_is_rejected() {
+        let input = TEXT.replace(
+            "base_url = \"http://127.0.0.1:11434/v1\"",
+            "base_url = \"\"",
+        );
+        assert!(error(&input).contains("base_url is required"));
+    }
+
+    #[test]
+    fn default_provider_must_resolve_to_a_defined_provider() {
+        let input = TEXT.replace(
+            "default_provider = \"local\"",
+            "default_provider = \"gone\"",
+        );
+        let message = error(&input);
+        assert!(
+            message.contains("provider 'gone' is not defined in the config (known: cloud, local)"),
+            "{message}"
+        );
+        assert!(parsed().provider(Some("gone")).is_err());
+    }
+
+    #[test]
+    fn empty_api_key_env_means_no_key_and_no_lookup() {
+        let cfg = parsed();
+        let p = cfg.provider(None).unwrap();
+        assert_eq!(
+            cfg.resolve_key_with(p, |_| panic!("empty api_key_env must not be looked up")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn missing_or_empty_environment_value_is_an_error() {
+        let cfg = parsed();
+        let p = cfg.provider(Some("cloud")).unwrap();
+        let absent = cfg.resolve_key_with(p, |_| None).unwrap_err().to_string();
+        assert_eq!(
+            absent,
+            "provider 'cloud': environment variable ANTHROPIC_API_KEY is not set. Export it, then try again."
+        );
+        let empty = cfg
+            .resolve_key_with(p, |name| {
+                assert_eq!(name, "ANTHROPIC_API_KEY");
+                Some(String::new())
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(empty.contains("ANTHROPIC_API_KEY is not set"), "{empty}");
+    }
+
+    #[test]
+    fn present_environment_value_is_read_at_resolve_time() {
+        let cfg = parsed();
+        let p = cfg.provider(Some("cloud")).unwrap();
+        assert_eq!(
+            cfg.resolve_key_with(p, |_| Some("first".into()))
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            cfg.resolve_key_with(p, |_| Some("second".into()))
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn resolve_key_reads_the_process_environment() {
+        let p = ProviderConfig {
+            base_url: "http://localhost".into(),
+            api_style: ApiStyle::Chat,
+            api_key_env: "NOVA_T3_TEST_ABSENT_API_KEY_9F42".into(),
+            default_model: "m".into(),
+        };
+        let err = parsed().resolve_key(&p).unwrap_err().to_string();
+        assert!(err.contains("NOVA_T3_TEST_ABSENT_API_KEY_9F42"), "{err}");
+    }
+
+    #[test]
+    fn chat_request_uses_bearer_auth_and_leading_system_message() {
+        let request = build_request(
+            &local(),
+            Some("sk-test"),
+            &[Message::User("hi".into())],
+            "qwen3:8b",
+            Some("You are Ana."),
+            None,
+        );
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "http://127.0.0.1:11434/v1/chat/completions");
+        assert_eq!(
+            request.headers,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer sk-test".into()),
+            ]
+        );
+        assert_eq!(
+            request.body,
+            json!({
+                "model": "qwen3:8b",
+                "messages": [
+                    {"role": "system", "content": "You are Ana."},
+                    {"role": "user", "content": "hi"},
+                ],
+                "stream": true,
+            })
+        );
+    }
+
+    #[test]
+    fn local_provider_without_key_omits_auth_header() {
+        let request = build_request(
+            &local(),
+            None,
+            &[Message::User("hi".into())],
+            "qwen3:8b",
+            None,
+            None,
+        );
+        assert_eq!(
+            request.headers,
+            vec![("Content-Type".into(), "application/json".into())]
+        );
+        assert!(request.body.get("system").is_none());
+    }
+
+    #[test]
+    fn anthropic_request_uses_messages_path_and_top_level_system() {
+        let request = build_request(
+            &cloud(),
+            Some("sk-ant"),
+            &[Message::User("hola".into())],
+            "claude",
+            Some("Eres Ana."),
+            None,
+        );
+        assert_eq!(request.url, "https://api.anthropic.com/v1/messages");
+        assert_eq!(
+            request.headers,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-api-key".into(), "sk-ant".into()),
+                ("anthropic-version".into(), "2023-06-01".into()),
+            ]
+        );
+        assert_eq!(
+            request.body,
+            json!({
+                "model": "claude",
+                "messages": [{"role": "user", "content": "hola"}],
+                "stream": true,
+                "system": "Eres Ana.",
+            })
+        );
+    }
+
+    #[test]
+    fn chat_tool_round_serializes_assistant_calls_and_tool_results() {
+        let call = ToolCall {
+            id: "call_1".into(),
+            name: "current_time".into(),
+            arguments: json!({"tz": "America/Santiago"}),
+        };
+        let history = [
+            Message::User("¿qué hora es?".into()),
+            Message::Assistant {
+                text: String::new(),
+                tool_calls: vec![call],
+            },
+            Message::ToolResult {
+                tool_call_id: "call_1".into(),
+                content: "2026-12-09".into(),
+            },
+            Message::User("gracias".into()),
+        ];
+        let tools = [json!({
+            "type": "function",
+            "function": {"name": "current_time", "parameters": {}},
+        })];
+        let request = build_request(&local(), None, &history, "qwen3:8b", None, Some(&tools));
+        assert_eq!(
+            request.body["messages"],
+            json!([
+                {"role": "user", "content": "¿qué hora es?"},
+                {"role": "assistant", "content": null, "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "current_time",
+                        "arguments": "{\"tz\":\"America/Santiago\"}",
+                    },
+                }]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "2026-12-09"},
+                {"role": "user", "content": "gracias"},
+            ])
+        );
+        assert_eq!(request.body["tools"], json!(tools));
+    }
+
+    #[test]
+    fn anthropic_tool_round_uses_content_blocks_and_user_tool_results() {
+        let call = ToolCall {
+            id: "tu_1".into(),
+            name: "current_time".into(),
+            arguments: json!({"tz": "UTC"}),
+        };
+        let history = [
+            Message::User("hora".into()),
+            Message::Assistant {
+                text: "consulto".into(),
+                tool_calls: vec![call],
+            },
+            Message::ToolResult {
+                tool_call_id: "tu_1".into(),
+                content: "12:00".into(),
+            },
+            Message::User("gracias".into()),
+        ];
+        let request = build_request(&cloud(), Some("k"), &history, "claude", None, None);
+        assert_eq!(
+            request.body["messages"],
+            json!([
+                {"role": "user", "content": "hora"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "consulto"},
+                    {"type": "tool_use", "id": "tu_1", "name": "current_time", "input": {"tz": "UTC"}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "tu_1", "content": "12:00"},
+                ]},
+                {"role": "user", "content": "gracias"},
+            ])
+        );
+        assert!(request.body.get("system").is_none());
+        assert!(request.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn chat_sse_survives_mid_line_and_mid_event_splits() {
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel",
+            "lo\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n\n",
+            "event: message\ndata: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ];
+        assert_eq!(
+            feed(ApiStyle::Chat, &chunks),
+            vec![
+                StreamEvent::TextDelta("Hello".into()),
+                StreamEvent::TextDelta(" world".into()),
+                StreamEvent::TextDelta("!".into()),
+                StreamEvent::Finish {
+                    finish_reason: "stop".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn chat_tool_call_fragments_assemble_by_index_and_emit_before_finish() {
+        let a1 = data(json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"call_a","function":{"name":"web_search"}}
+        ]}}]}));
+        let b1 = data(json!({"choices":[{"delta":{"tool_calls":[
+            {"index":1,"id":"call_b","function":{"name":"current_time","arguments":"{}"}}
+        ]}}]}));
+        let a2 = data(json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"function":{"arguments":"{\"q\":"}}
+        ]}}]}));
+        let a3 = data(json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"function":{"arguments":"\"nova\"}"}}
+        ]}}]}));
+        let text = data(json!({"choices":[{"delta":{"content":"buscando"},
+            "finish_reason":"tool_calls"}]}));
+        let done = "data: [DONE]\n\n";
+        let pieces = [
+            a1.as_str(),
+            b1.as_str(),
+            a2.as_str(),
+            text.as_str(),
+            a3.as_str(),
+            done,
+        ];
+        let events = feed(ApiStyle::Chat, &pieces);
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::TextDelta("buscando".into()),
+                StreamEvent::ToolCall {
+                    id: "call_a".into(),
+                    name: "web_search".into(),
+                    arguments: json!({"q": "nova"}),
+                },
+                StreamEvent::ToolCall {
+                    id: "call_b".into(),
+                    name: "current_time".into(),
+                    arguments: json!({}),
+                },
+                StreamEvent::Finish {
+                    finish_reason: "tool_calls".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn chat_reasoning_and_unterminated_last_line_are_handled() {
+        let chunks = [
+            &data(json!({"choices":[{"delta":{"reasoning":"pienso"}}]})),
+            &data(json!({"choices":[{"delta":{"reasoning_content":"..."}}]})),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"listo\"}}]}",
+        ];
+        assert_eq!(
+            feed(ApiStyle::Chat, &chunks),
+            vec![
+                StreamEvent::Reasoning("pienso".into()),
+                StreamEvent::Reasoning("...".into()),
+                StreamEvent::TextDelta("listo".into()),
+                StreamEvent::Finish {
+                    finish_reason: "stop".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn anthropic_sse_assembles_tool_use_fragments_and_stop_reason() {
+        let start = data(
+            json!({"type":"content_block_start","index":0,"content_block":{
+            "type":"tool_use","id":"tu_1","name":"current_time"}}),
+        );
+        let text = data(json!({"type":"content_block_delta","index":0,"delta":{
+            "type":"text_delta","text":"Voy a "}}));
+        let arg1 = data(json!({"type":"content_block_delta","index":0,"delta":{
+            "type":"input_json_delta","partial_json":"{\"tz\":"}}));
+        let arg2 = data(json!({"type":"content_block_delta","index":0,"delta":{
+            "type":"input_json_delta","partial_json":"\"UTC\"}"}}));
+        let stop_block = data(json!({"type":"content_block_stop","index":0}));
+        let message = data(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}));
+        let end = data(json!({"type":"message_stop"}));
+        let events = feed(
+            ApiStyle::Anthropic,
+            &[
+                &start[..18],
+                &start[18..],
+                &text,
+                &arg1,
+                &arg2,
+                &stop_block,
+                &message,
+                &end,
+            ],
+        );
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::TextDelta("Voy a ".into()),
+                StreamEvent::ToolCall {
+                    id: "tu_1".into(),
+                    name: "current_time".into(),
+                    arguments: json!({"tz": "UTC"}),
+                },
+                StreamEvent::Finish {
+                    finish_reason: "tool_use".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn anthropic_text_and_thinking_deltas_do_not_need_a_start_block() {
+        let chunks = [
+            &data(json!({"type":"content_block_delta","delta":{
+                "type":"thinking_delta","thinking":"veamos"}})),
+            &data(json!({"type":"content_block_delta","delta":{
+                "type":"text_delta","text":"hola"}})),
+            &data(json!({"type":"content_block_delta","delta":{
+                "type":"text_delta","text":"!"}})),
+            &data(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})),
+        ];
+        assert_eq!(
+            feed(ApiStyle::Anthropic, &chunks),
+            vec![
+                StreamEvent::Reasoning("veamos".into()),
+                StreamEvent::TextDelta("hola".into()),
+                StreamEvent::TextDelta("!".into()),
+                StreamEvent::Finish {
+                    finish_reason: "end_turn".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_ids_and_done_do_not_produce_events_twice() {
+        let mut parser = SseParser::new(ApiStyle::Chat);
+        let first = parser
+            .ingest(": ping\nid: 1\nevent: message\ndata: [DONE]\n\n")
+            .unwrap();
+        assert_eq!(
+            first,
+            vec![StreamEvent::Finish {
+                finish_reason: "stop".into()
+            }]
+        );
+        assert!(parser.end().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sse_output_is_identical_for_every_chunk_boundary() {
+        let stream = ": keepalive\r\nevent: message\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let expected = vec![
+            StreamEvent::TextDelta("ok".into()),
+            StreamEvent::Finish {
+                finish_reason: "stop".into(),
+            },
+        ];
+        for split in 0..=stream.len() {
+            assert_eq!(
+                feed(ApiStyle::Chat, &[&stream[..split], &stream[split..]]),
+                expected,
+                "split at byte {split}"
+            );
+        }
+        let bytes: Vec<String> = stream.chars().map(|c| c.to_string()).collect();
+        let one_char_chunks: Vec<&str> = bytes.iter().map(String::as_str).collect();
+        assert_eq!(feed(ApiStyle::Chat, &one_char_chunks), expected);
+    }
+
+    #[test]
+    fn malformed_sse_and_provider_error_events_fail() {
+        let mut parser = SseParser::new(ApiStyle::Chat);
+        let bad = parser.ingest("data: {oops\n\n").unwrap_err().to_string();
+        assert!(bad.contains("malformed SSE chunk from provider"), "{bad}");
+        let mut parser = SseParser::new(ApiStyle::Anthropic);
+        let err = parser
+            .ingest(&data(
+                json!({"type":"error","error":{"message":"overloaded"}}),
+            ))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "provider error: overloaded");
+    }
+}

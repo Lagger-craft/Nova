@@ -24,7 +24,7 @@ al hablar y atajo SUPER+Z para hablar directamente.
 | T1 | S6, S1 | inline+worker | 5f11132 |
 | T2 | S1, S7 | inline | — |
 | T3 | S7, S8 | worker | 716f8aa |
-| T4 | S5 | worker | — |
+| T4 | S5 | worker | 13e6398 |
 | T5 | S4 | worker | — |
 | T6 | S3 | worker | — |
 | T7 | S2, S3, S6 | inline | — |
@@ -61,3 +61,4 @@ Referencia de port para T3-T6, extraída con evidencia path:line del repo Ana:
 - L8 — Explorer completó el mapa de Ana (providers/voz/overlay/turn engine) — ver sección Porting reference.
 - L9 — T1 completo: rebrand a Nova (127 rutas) commit 5f11132 en rama `nova-core`; fmt+clippy+build+2539 tests en verde. Corte de 1108 líneas autorizadas >400: es una unidad mecánica de rebranding (una conducta), boundary registrado aquí; forma de publishing al elegirla. Follow-ups sin tocar (por contrato): wordmark pixel-art del banner, docs/**, GENTLE_SHELL_SERVER_REPO del installer (apunta upstream), launcher-v1.desktop congelado, design_tokens.rs.
 - L10 — T3 completo: port de providers a `crates/core/src/llm.rs` commit 716f8aa (config TOML estricta, claves solo por env, request builders chat/anthropic, SSE parser incremental), 24 tests nuevos test-first, fmt+clippy+workspace tests en verde (860 en core). Deferred a T7: transport HTTP, tool execution/rounds, tool-schema generation; vision/keep_alive/screen/react fuera del alcance de T3.
+- L11 — T4 completo: voz portada commit 13e6398. Core: `crates/core/src/voice/` (sanitize, tokenizer con vocab MIT embebido de kokoro_onnx, split 510, WAV, config NOVA_* con opt-out NOVA_VOICE). App: `crates/app/src/features/voice/` (stt pw-record/arecord + voxtype, espeak-ng FFI runtime vía libloading, kokoro ort+npz cacheado, paplay→aplay). espeak-ng 1.52.0 instalado por el usuario (sudo pacman -S espeak-ng). Decisión: ningún crate TTS sirvió (kokoro-rs sin licencia, loqui-* solo inglés) → port manual del pipeline kokoro_onnx. Workspace 2585 tests verdes; synth real español 1.173s@24kHz verificado. features/voice lleva #![allow(dead_code)] — T5/T7 hacen el wiring. Aprobación orquestador: 1 línea `pub mod voice;` en features/mod.rs fuera de superficies.

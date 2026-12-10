@@ -10,6 +10,13 @@ use std::time::Duration;
 use gentle_core::llm::{ApiStyle, Request, SseParser, StreamEvent};
 
 const ERROR_SNIPPET_CHARS: usize = 512;
+/// Cap for reading a non-2xx diagnostic body: a proxy error page can be a
+/// huge HTML document, and the snippet is all we keep.
+const ERROR_BODY_BYTES: u64 = 4 * 1024;
+/// Leftover bytes waiting for complete UTF-8 characters: a legitimate
+/// incomplete tail is at most 3 bytes, so anything past this is invalid
+/// data piling up and the stream must fail instead of growing.
+const MAX_PENDING: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_CHUNK: usize = 8 * 1024;
@@ -82,7 +89,15 @@ pub fn stream_text(request: &Request, style: ApiStyle) -> Result<String, TurnErr
         .map_err(|error| TurnError::Transport(format!("LLM request failed: {error}")))?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        let mut snippet = response.body_mut().read_to_string().unwrap_or_default();
+        // Read bounded bytes and decode lossily: a diagnostic body must
+        // never be erased (non-UTF-8) nor buffer an entire error page.
+        let mut raw = Vec::new();
+        let _ = response
+            .body_mut()
+            .as_reader()
+            .take(ERROR_BODY_BYTES)
+            .read_to_end(&mut raw);
+        let mut snippet = String::from_utf8_lossy(&raw).into_owned();
         if snippet.chars().count() > ERROR_SNIPPET_CHARS {
             snippet = snippet.chars().take(ERROR_SNIPPET_CHARS).collect();
         }
@@ -103,6 +118,11 @@ pub fn stream_text(request: &Request, style: ApiStyle) -> Result<String, TurnErr
             break;
         }
         pending.extend_from_slice(&chunk[..read]);
+        if pending.len() > MAX_PENDING {
+            return Err(TurnError::Stream(
+                "invalid UTF-8 bytes accumulated in LLM stream".into(),
+            ));
+        }
         // A UTF-8 character can straddle two reads; only hand the parser
         // complete characters, keeping the remainder for the next read.
         loop {
@@ -127,6 +147,14 @@ pub fn stream_text(request: &Request, style: ApiStyle) -> Result<String, TurnErr
                     if finished {
                         break;
                     }
+                }
+                // An incomplete tail waits for the next read; an invalid
+                // sequence would sit at the front forever and grow the
+                // buffer, so the stream fails fast instead.
+                Err(error) if error.error_len().is_some() => {
+                    return Err(TurnError::Stream(
+                        "invalid UTF-8 byte sequence in LLM stream".into(),
+                    ));
                 }
                 Err(_) => break,
             }
@@ -248,6 +276,64 @@ mod tests {
         let result = stream_text(&request(style, url), style);
         let sent = String::from_utf8(server.join().unwrap()).unwrap();
         (result, sent)
+    }
+
+    #[test]
+    fn gzip_encoded_response_is_decoded_before_parsing() {
+        let plain = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hola gzip\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(plain.as_bytes()).unwrap();
+        let gzipped = encoder.finish().unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            gzipped.len()
+        );
+        let mut answer = head.into_bytes();
+        answer.extend_from_slice(&gzipped);
+        let (reply, _) = run(ApiStyle::Chat, answer);
+        assert_eq!(reply.unwrap(), "Hola gzip!");
+    }
+
+    #[test]
+    fn non_utf8_error_body_survives_lossily() {
+        let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
+            .as_bytes()
+            .to_vec();
+        let mut answer = head;
+        answer.extend_from_slice(&[0xff, 0xfe, b' ', b'e', b'r', b'r', b'o', b'r']);
+        let (reply, _) = run(ApiStyle::Chat, answer);
+        match reply {
+            Err(TurnError::Http { status, snippet }) => {
+                assert_eq!(status, 500);
+                assert!(snippet.contains("error"), "{snippet}");
+            }
+            other => panic!("expected HTTP 500 with a snippet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_mid_stream_fails_fast() {
+        let mut body = b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n".to_vec();
+        // An invalid sequence that never completes: the stream must fail
+        // instead of buffering these bytes forever.
+        body.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut answer = head.into_bytes();
+        answer.extend_from_slice(&body);
+        let (reply, _) = run(ApiStyle::Chat, answer);
+        match reply {
+            Err(TurnError::Stream(message)) => {
+                assert!(message.contains("invalid UTF-8"), "{message}");
+            }
+            other => panic!("expected a stream error, got {other:?}"),
+        }
     }
 
     #[test]

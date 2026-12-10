@@ -6,29 +6,64 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+const DEFAULT_SYSTEM_PROMPT: &str = "You are Nova, a personal assistant.";
+
+/// `$XDG_CONFIG_HOME/nova/config.toml`, or `~/.config/nova/config.toml`.
+pub fn default_config_path() -> PathBuf {
+    default_config_path_with(|name| std::env::var_os(name).map(PathBuf::from))
+}
+
+fn default_config_path_with<F>(lookup: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<PathBuf>,
+{
+    if let Some(dir) = lookup("XDG_CONFIG_HOME").filter(|dir| !dir.as_os_str().is_empty()) {
+        return dir.join("nova").join("config.toml");
+    }
+    lookup("HOME")
+        .unwrap_or_default()
+        .join(".config")
+        .join("nova")
+        .join("config.toml")
+}
 
 /// Configuration errors: bad TOML, invalid provider definitions, missing keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmError {
-    message: String,
+pub enum LlmError {
+    /// Invalid TOML, provider definition or provider event.
+    Invalid(String),
+    /// The configuration file does not exist.
+    NotFound { path: PathBuf },
+    /// The configuration file exists but cannot be read as UTF-8 text.
+    Unreadable { path: PathBuf, detail: String },
+    /// The configuration file was read but rejected by [`Config::parse`].
+    Parse { path: PathBuf, detail: String },
 }
 
 impl LlmError {
     fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+        Self::Invalid(message.into())
     }
 }
 
 impl fmt::Display for LlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::Invalid(message) => f.write_str(message),
+            Self::NotFound { path } => write!(f, "config file not found: {}", path.display()),
+            Self::Unreadable { path, detail } => {
+                write!(f, "cannot read config file {}: {detail}", path.display())
+            }
+            Self::Parse { path, detail } => {
+                write!(f, "invalid config file {}: {detail}", path.display())
+            }
+        }
     }
 }
 
@@ -98,6 +133,30 @@ fn known_providers(providers: &BTreeMap<String, ProviderConfig>) -> String {
 }
 
 impl Config {
+    /// Read a TOML file and validate it with [`Self::parse`].
+    pub fn load(path: &Path) -> Result<Self, LlmError> {
+        let text = std::fs::read_to_string(path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => LlmError::NotFound {
+                path: path.to_path_buf(),
+            },
+            _ => LlmError::Unreadable {
+                path: path.to_path_buf(),
+                detail: error.to_string(),
+            },
+        })?;
+        Self::parse(&text).map_err(|error| LlmError::Parse {
+            path: path.to_path_buf(),
+            detail: error.to_string(),
+        })
+    }
+
+    /// The configured system prompt, or the minimal Nova placeholder.
+    pub fn system_prompt(&self) -> &str {
+        self.system_prompt
+            .as_deref()
+            .unwrap_or(DEFAULT_SYSTEM_PROMPT)
+    }
+
     /// Parse a TOML document, rejecting unknown keys and wrong types.
     pub fn parse(input: &str) -> Result<Self, LlmError> {
         let raw: RawConfig = toml::from_str(input)
@@ -595,6 +654,9 @@ impl SseParser {
                     events.push(tool_event(slot));
                 }
             }
+            // Anthropic ends with `message_stop` instead of `[DONE]`.
+            // Normalize it to the same terminal Finish as the chat dialect.
+            "message_stop" => self.close(events),
             "message_delta" => {
                 let reason = event
                     .get("delta")
@@ -1139,6 +1201,27 @@ default_model = "claude"
     }
 
     #[test]
+    fn anthropic_message_stop_closes_the_stream_once() {
+        let mut parser = SseParser::new(ApiStyle::Anthropic);
+        let delta = parser
+            .ingest(&data(
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            ))
+            .unwrap();
+        assert!(delta.is_empty());
+        let stop = parser
+            .ingest(&data(json!({"type":"message_stop"})))
+            .unwrap();
+        assert_eq!(
+            stop,
+            vec![StreamEvent::Finish {
+                finish_reason: "end_turn".into()
+            }]
+        );
+        assert!(parser.end().unwrap().is_empty());
+    }
+
+    #[test]
     fn comments_ids_and_done_do_not_produce_events_twice() {
         let mut parser = SseParser::new(ApiStyle::Chat);
         let first = parser
@@ -1187,5 +1270,117 @@ default_model = "claude"
             .unwrap_err()
             .to_string();
         assert_eq!(err, "provider error: overloaded");
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "nova-llm-{tag}-{}-{nanos}-{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, name: &str, contents: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn load_reads_full_config_from_a_file() {
+        let dir = TestDir::new("full");
+        let path = dir.write("config.toml", TEXT);
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.default_provider, "local");
+        assert_eq!(cfg.system_prompt(), "You are Ana.");
+        assert_eq!(cfg.providers.len(), 2);
+        assert_eq!(
+            cfg.provider(Some("cloud")).unwrap().api_style,
+            ApiStyle::Anthropic
+        );
+    }
+
+    #[test]
+    fn load_missing_file_names_the_path() {
+        let dir = TestDir::new("missing");
+        let path = dir.0.join("absent.toml");
+        let error = Config::load(&path).unwrap_err();
+        assert!(matches!(error, LlmError::NotFound { .. }));
+        let err = error.to_string();
+        assert!(err.contains("not found"), "{err}");
+        assert!(err.contains(&path.to_string_lossy().into_owned()), "{err}");
+    }
+
+    #[test]
+    fn load_reports_an_unreadable_file() {
+        let dir = TestDir::new("unreadable");
+        let path = dir.0.join("binary.toml");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        let error = Config::load(&path).unwrap_err();
+        assert!(matches!(error, LlmError::Unreadable { .. }));
+        assert!(error.to_string().contains("cannot read config file"));
+    }
+
+    #[test]
+    fn load_rejects_unknown_fields() {
+        let dir = TestDir::new("unknown");
+        let path = dir.write("config.toml", &format!("surprise = 1\n{TEXT}"));
+        let error = Config::load(&path).unwrap_err();
+        assert!(matches!(error, LlmError::Parse { .. }));
+        let err = error.to_string();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn load_minimal_file_uses_the_placeholder_system_prompt() {
+        let dir = TestDir::new("minimal");
+        let path = dir.write(
+            "config.toml",
+            "default_provider = \"x\"\n[providers.x]\nbase_url = \"http://localhost\"\n",
+        );
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.system_prompt(), DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(cfg.system_prompt.as_deref(), None);
+    }
+
+    #[test]
+    fn default_config_path_respects_xdg_then_home() {
+        let xdg = PathBuf::from("/xdg-home");
+        let home = PathBuf::from("/home/nova");
+        let from_env = |name: &str| match name {
+            "XDG_CONFIG_HOME" => Some(xdg.clone()),
+            "HOME" => Some(home.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            default_config_path_with(from_env),
+            PathBuf::from("/xdg-home/nova/config.toml")
+        );
+        assert_eq!(
+            default_config_path_with(|name| (name == "HOME").then(|| home.clone())),
+            PathBuf::from("/home/nova/.config/nova/config.toml")
+        );
+        assert_eq!(
+            default_config_path_with(|_| None),
+            PathBuf::from(".config/nova/config.toml")
+        );
+        assert!(default_config_path().ends_with("nova/config.toml"));
     }
 }

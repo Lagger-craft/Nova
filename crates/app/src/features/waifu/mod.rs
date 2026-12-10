@@ -107,9 +107,13 @@ pub fn init(cx: &mut App) {
     // `primary_display().bounds()` is the whole virtual screen (the union
     // of monitors, with dead zones above/below real outputs). Anchor to the
     // primary OUTPUT's top-right instead, via RandR, so the widget always
-    // lands on visible pixels.
+    // lands on visible pixels. RandR is X11-only; other platforms anchor
+    // to the virtual-screen corner.
+    #[cfg(target_os = "linux")]
     let origin =
         primary_output_top_right().unwrap_or((screen.right() - px(WIDTH), screen.origin.y));
+    #[cfg(not(target_os = "linux"))]
+    let origin = (screen.right() - px(WIDTH), screen.origin.y);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(origin.0, origin.1),
@@ -135,6 +139,7 @@ pub fn init(cx: &mut App) {
 /// Top-right corner of the primary physical output (RandR) in X screen
 /// coordinates; `None` when RandR is unavailable, so the caller falls back
 /// to the virtual-screen corner.
+#[cfg(target_os = "linux")]
 fn primary_output_top_right() -> Option<(Pixels, Pixels)> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::randr::ConnectionExt as _;

@@ -1,0 +1,321 @@
+//! Streaming LLM transport for T7: send a core `Request` with ureq and feed
+//! the response bytes into the incremental SSE parser in `gentle_core::llm`.
+//!
+//! No conversation state, UI injection or TTS lives here (unit B).
+
+use std::fmt;
+use std::io::Read as _;
+use std::time::Duration;
+
+use gentle_core::llm::{ApiStyle, Request, SseParser, StreamEvent};
+
+const ERROR_SNIPPET_CHARS: usize = 512;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const READ_CHUNK: usize = 8 * 1024;
+
+/// Why one LLM turn did not produce a complete reply.
+#[derive(Debug)]
+pub enum TurnError {
+    /// The request/response could not be exchanged with the provider.
+    Transport(String),
+    /// A non-2xx response, with a short body excerpt for diagnostics.
+    Http { status: u16, snippet: String },
+    /// The SSE stream ended without a `Finish` event, or was malformed.
+    Stream(String),
+}
+
+impl fmt::Display for TurnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(message) => f.write_str(message),
+            Self::Http { status, snippet } => write!(f, "HTTP {status}: {snippet}"),
+            Self::Stream(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TurnError {}
+
+/// One agent per turn: verify TLS like the rest of the app, but do not treat
+/// non-2xx as a ureq error so its body can be included in the diagnostic.
+fn agent() -> ureq::Agent {
+    crate::shared::http::config()
+        .http_status_as_error(false)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        // An inactivity timeout, not a global one: an LLM may stream for a
+        // long time as long as it keeps sending bytes.
+        .timeout_per_read(Some(READ_TIMEOUT))
+        .build()
+        .into()
+}
+
+fn collect(events: Vec<StreamEvent>, reply: &mut String, finished: &mut bool) {
+    for event in events {
+        match event {
+            StreamEvent::TextDelta(text) => reply.push_str(&text),
+            StreamEvent::Finish { .. } => *finished = true,
+            StreamEvent::Reasoning(_) | StreamEvent::ToolCall { .. } => {}
+        }
+    }
+}
+
+/// Perform one streaming request and collect the assistant's text reply.
+///
+/// Text comes only from `SseParser::ingest`; `SseParser::end` is never used to
+/// invent a finish, so a connection that closes mid-answer is an error.
+pub fn stream_text(request: &Request, style: ApiStyle) -> Result<String, TurnError> {
+    let agent = agent();
+    let mut call = match request.method {
+        "POST" => agent.post(&request.url),
+        method => {
+            return Err(TurnError::Transport(format!(
+                "unsupported LLM request method: {method}"
+            )));
+        }
+    };
+    for (name, value) in &request.headers {
+        call = call.header(name, value);
+    }
+    let mut response = call
+        .send(request.body.to_string())
+        .map_err(|error| TurnError::Transport(format!("LLM request failed: {error}")))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let mut snippet = response.body_mut().read_to_string().unwrap_or_default();
+        if snippet.chars().count() > ERROR_SNIPPET_CHARS {
+            snippet = snippet.chars().take(ERROR_SNIPPET_CHARS).collect();
+        }
+        return Err(TurnError::Http { status, snippet });
+    }
+
+    let mut parser = SseParser::new(style);
+    let mut reply = String::new();
+    let mut finished = false;
+    let mut reader = response.body_mut().as_reader();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; READ_CHUNK];
+    while !finished {
+        let read = reader
+            .read(&mut chunk)
+            .map_err(|error| TurnError::Transport(format!("LLM stream read failed: {error}")))?;
+        if read == 0 {
+            break;
+        }
+        pending.extend_from_slice(&chunk[..read]);
+        // A UTF-8 character can straddle two reads; only hand the parser
+        // complete characters, keeping the remainder for the next read.
+        loop {
+            match std::str::from_utf8(&pending) {
+                Ok(text) => {
+                    let events = parser
+                        .ingest(text)
+                        .map_err(|error| TurnError::Stream(error.to_string()))?;
+                    collect(events, &mut reply, &mut finished);
+                    pending.clear();
+                    break;
+                }
+                Err(error) if error.valid_up_to() > 0 => {
+                    let valid = error.valid_up_to();
+                    let text =
+                        std::str::from_utf8(&pending[..valid]).expect("validated UTF-8 prefix");
+                    let events = parser
+                        .ingest(text)
+                        .map_err(|error| TurnError::Stream(error.to_string()))?;
+                    collect(events, &mut reply, &mut finished);
+                    pending.drain(..valid);
+                    if finished {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    if !finished {
+        return Err(TurnError::Stream(
+            "LLM stream ended before a finish event".into(),
+        ));
+    }
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use gentle_core::llm::{Message, ProviderConfig, build_request};
+
+    use super::*;
+
+    fn provider(style: ApiStyle) -> ProviderConfig {
+        ProviderConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_style: style,
+            api_key_env: String::new(),
+            default_model: "test-model".into(),
+        }
+    }
+
+    fn request(style: ApiStyle, url: String) -> Request {
+        let key = if style == ApiStyle::Anthropic {
+            Some("sk-ant")
+        } else {
+            Some("sk-test")
+        };
+        let mut request = build_request(
+            &provider(style),
+            key,
+            &[Message::User("hola".into())],
+            "test-model",
+            None,
+            None,
+        );
+        request.url = url;
+        request
+    }
+
+    /// One canned HTTP/1.1 response with a known body length.
+    fn response(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// Serve one request, returning the URL and the bytes the client sent.
+    fn serve(answer: Vec<u8>) -> (String, JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/v1/llm", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(pair) => break pair,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("no client connected: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            let mut sent = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !sent.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).unwrap() == 0 {
+                    break;
+                }
+                sent.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&sent).into_owned();
+            let header_end = sent.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let content_length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse().unwrap())
+                .unwrap_or(0);
+            let mut chunk = [0_u8; 4096];
+            while sent.len() < header_end + content_length {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                sent.extend_from_slice(&chunk[..n]);
+            }
+            stream.write_all(&answer).unwrap();
+            sent
+        });
+        (url, server)
+    }
+
+    fn run(style: ApiStyle, answer: Vec<u8>) -> (Result<String, TurnError>, String) {
+        let (url, server) = serve(answer);
+        let result = stream_text(&request(style, url), style);
+        let sent = String::from_utf8(server.join().unwrap()).unwrap();
+        (result, sent)
+    }
+
+    #[test]
+    fn chat_stream_assembles_the_full_reply() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "event: message\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (reply, sent) = run(ApiStyle::Chat, response("200 OK", body));
+        assert_eq!(reply.unwrap(), "Hello!");
+        assert!(sent.starts_with("POST /v1/llm HTTP/1.1"), "{sent}");
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("authorization: bearer sk-test"),
+            "{sent}"
+        );
+        assert!(sent.contains("\"stream\":true"), "{sent}");
+    }
+
+    #[test]
+    fn anthropic_stream_assembles_the_full_reply() {
+        let body = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hola\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" Nova\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (reply, sent) = run(ApiStyle::Anthropic, response("200 OK", body));
+        assert_eq!(reply.unwrap(), "Hola Nova");
+        assert!(sent.contains("/v1/llm"), "{sent}");
+        assert!(
+            sent.to_ascii_lowercase().contains("x-api-key: sk-ant"),
+            "{sent}"
+        );
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("anthropic-version: 2023-06-01"),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn http_errors_include_status_and_body_snippet() {
+        for (status, code, detail) in [
+            ("401 Unauthorized", "401", "invalid api key"),
+            ("500 Internal Server Error", "500", "provider overloaded"),
+        ] {
+            let answer = response(status, detail);
+            let (reply, _) = run(ApiStyle::Chat, answer);
+            let error = reply.unwrap_err();
+            let message = error.to_string();
+            assert!(matches!(error, TurnError::Http { .. }), "{message}");
+            assert!(
+                message.contains(code) && message.contains(detail),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_without_a_finish_event_is_truncated() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let (reply, _) = run(ApiStyle::Chat, response("200 OK", body));
+        let error = reply.unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, TurnError::Stream(_)), "{message}");
+        assert!(message.contains("finish"), "{message}");
+    }
+}

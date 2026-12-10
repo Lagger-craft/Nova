@@ -13,6 +13,7 @@ pub mod kokoro;
 pub mod player;
 pub mod push_to_talk;
 pub mod stt;
+pub mod turn;
 
 // Re-exports for T7 integration; a binary crate does not consume them yet.
 #[allow(unused_imports)]

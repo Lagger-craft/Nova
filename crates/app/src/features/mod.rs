@@ -34,6 +34,7 @@ pub mod tower;
 pub mod updates;
 pub mod usage;
 pub mod voice;
+pub mod waifu;
 pub mod welcome;
 pub mod workspace;
 pub mod workspaces;

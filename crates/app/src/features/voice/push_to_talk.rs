@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use gentle_core::hotkey::{HotkeyAction, PushToTalk};
 use gentle_core::voice::config_from_env;
+use gpui_kit::App;
 
 use super::stt;
+use crate::features::waifu;
 
 /// The transcript of the last completed round, for T7 to consume.
 static LAST_TRANSCRIPT: Mutex<Option<String>> = Mutex::new(None);
@@ -25,7 +27,8 @@ pub fn last_transcript() -> Option<String> {
 
 /// Register SUPER+Z. Voice off (`NOVA_VOICE=0`) or an invalid voice
 /// configuration means no global grab at all.
-pub fn init() {
+pub fn init(cx: &mut App) {
+    waifu::ensure_bridge(cx);
     let config = match config_from_env() {
         Ok(config) => config,
         Err(err) => {
@@ -40,10 +43,13 @@ pub fn init() {
     let mut machine = PushToTalk::new();
     let mut recorder: Option<stt::Recorder> = None;
     crate::platform::hotkey::listen(cap, move |event| match machine.handle(event) {
-        HotkeyAction::Start => match stt::start_recording(&wav_path(), None) {
-            Ok(started) => recorder = Some(started),
-            Err(err) => eprintln!("nova: could not start recording: {err}"),
-        },
+        HotkeyAction::Start => {
+            waifu::set_listening(true);
+            match stt::start_recording(&wav_path(), None) {
+                Ok(started) => recorder = Some(started),
+                Err(err) => eprintln!("nova: could not start recording: {err}"),
+            }
+        }
         HotkeyAction::Stop => {
             // A failed start leaves nothing to stop; the machine still
             // returns to idle so the next press works.
@@ -51,6 +57,7 @@ pub fn init() {
                 finish(started);
             }
             machine.finished();
+            waifu::set_listening(false);
         }
         HotkeyAction::Ignore => {}
     });

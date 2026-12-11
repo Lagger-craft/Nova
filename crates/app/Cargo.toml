@@ -96,7 +96,7 @@ zbus = { version = "5", default-features = false, features = ["async-io"] }
 # Video theme backgrounds (`platform/video/linux.rs`): GStreamer decodes into
 # an appsink. 0.24 is the newest whose Rust floor (1.83) fits ours; it brings
 # its own glib (WebKitGTK's gtk 0.18 keeps glib 0.18).
-gstreamer = "0.24"
+gstreamer = "0.25"
 gstreamer-app = "0.24"
 gstreamer-video = "0.24"
 

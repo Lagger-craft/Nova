@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gentle_core::waifu::{
-    BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, WaifuEvent, WaifuState, frame as pick_frame,
-    mouth_open,
+    BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, SpeechEnvelope, WaifuEvent, WaifuState,
+    frame as pick_frame, mouth_open, mouth_open_from_envelope,
 };
 use gpui_kit::*;
 
@@ -32,6 +32,10 @@ static WINDOW: OnceLock<AnyWindowHandle> = OnceLock::new();
 struct Overlay {
     state: WaifuState,
     view: Option<WeakEntity<WaifuView>>,
+    /// The amplitude timeline of the speech currently playing, when T7 has
+    /// one. `None` keeps T6's timer-driven mouth for plain `set_speaking`.
+    envelope: Option<SpeechEnvelope>,
+    speech_started_at: Option<Instant>,
 }
 
 impl Global for Overlay {}
@@ -42,6 +46,8 @@ fn ensure_global(cx: &mut App) {
         cx.set_global(Overlay {
             state: WaifuState::Idle,
             view: None,
+            envelope: None,
+            speech_started_at: None,
         });
     }
 }
@@ -71,9 +77,14 @@ pub fn publish(event: WaifuEvent) {
 }
 
 /// T7's lip-sync entry point: true while speech is playing.
-#[allow(dead_code)] // Published by T7's TTS envelope.
 pub fn set_speaking(speaking: bool) {
     publish(WaifuEvent::Speaking(speaking));
+}
+
+/// T7's real amplitude timeline: frames of RMS amplitude at `frame_ms`
+/// intervals, played from the moment this event lands.
+pub fn set_speech_envelope(frame_ms: u64, levels: Vec<f32>) {
+    publish(WaifuEvent::Envelope(SpeechEnvelope::new(frame_ms, levels)));
 }
 
 /// SUPER+Z's entry point: true from the press until the round is finalized.
@@ -88,8 +99,20 @@ pub fn is_overlay(window: &AnyWindowHandle) -> bool {
 }
 
 fn apply(event: WaifuEvent, cx: &mut App) {
-    let state = cx.global::<Overlay>().state.transition(event);
-    cx.global_mut::<Overlay>().state = state;
+    let overlay = cx.global_mut::<Overlay>();
+    match &event {
+        WaifuEvent::Envelope(envelope) => {
+            overlay.envelope = Some(envelope.clone());
+            overlay.speech_started_at = Some(Instant::now());
+        }
+        // A new speech segment (or a new press) invalidates the old
+        // timeline; only `Envelope` starts a fresh one.
+        WaifuEvent::Speaking(_) | WaifuEvent::Listening(_) => {
+            overlay.envelope = None;
+            overlay.speech_started_at = None;
+        }
+    }
+    overlay.state = overlay.state.transition(event);
     let view = cx.try_global::<Overlay>().and_then(|o| o.view.clone());
     if let Some(view) = view {
         let _ = view.update(cx, |_, cx| cx.notify());
@@ -222,9 +245,20 @@ impl Render for WaifuView {
         let state = cx.global::<Overlay>().state;
         let now_ms = (ui::live_clock() * 1_000.) as u64;
         let eyes_closed = self.blink.tick(now_ms);
-        let mouth = state == WaifuState::Speaking && mouth_open(now_ms, DEFAULT_MOUTH_INTERVAL_MS);
+        let mouth = if state == WaifuState::Speaking {
+            let overlay = cx.global::<Overlay>();
+            match (&overlay.envelope, overlay.speech_started_at) {
+                (Some(envelope), Some(started)) => {
+                    mouth_open_from_envelope(envelope, started.elapsed().as_millis() as u64)
+                }
+                _ => mouth_open(now_ms, DEFAULT_MOUTH_INTERVAL_MS),
+            }
+        } else {
+            false
+        };
         let frame = pick_frame(mouth, eyes_closed);
-        // Listening breathes; speaking is driven by the mouth ticker; idle
+        // Listening breathes; speaking follows the envelope (or the mouth
+        // ticker when T6 callers only publish a boolean); idle
         // only changes on a blink. One shared 30 fps clock draws them all.
         let phase = (now_ms as f32 / 900.) * std::f32::consts::TAU;
         let scale = if state == WaifuState::Listening {

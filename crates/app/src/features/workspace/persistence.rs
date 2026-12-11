@@ -25,7 +25,7 @@ impl Workspace {
 
     /// The agent the screens act on: the focused pane's, else the first agent
     /// in the tab, else any in the workspace.
-    pub(super) fn active_session(&self) -> Option<Entity<SessionView>> {
+    pub fn active_session(&self) -> Option<Entity<SessionView>> {
         let session = |id: &PaneId| self.panes.get(id).and_then(|p| p.session.clone());
         self.tab()?;
         self.shown_session().or_else(|| {

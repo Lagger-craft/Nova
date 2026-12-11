@@ -8,7 +8,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use pi_rpc::desktop_rpc::{DesktopMethod, DesktopRecord, DesktopRpcError, decode_widget};
 use pi_rpc::{Incoming, UiAnswer, UiMethod, UiRequest};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::state::desktop;
 use super::state::{BackendStatus, Dialog, TurnActivity};
@@ -27,6 +27,25 @@ const GIT_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const STDERR_LINES: usize = 40;
 
 impl SessionView {
+    /// Apply one completed voice turn: the user's transcript and the
+    /// assistant reply it produced. This is the only public injection
+    /// surface; the raw batch applier stays private.
+    pub fn inject_turn(
+        &mut self,
+        user_text: &str,
+        reply_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_batch(
+            turn_events(user_text, reply_text)
+                .into_iter()
+                .map(Incoming::Event),
+            window,
+            cx,
+        );
+    }
+
     /// Apply a batch of backend messages in order, then sync the view and
     /// repaint once.
     pub(super) fn handle_batch(
@@ -872,6 +891,28 @@ impl SessionView {
     }
 }
 
+/// The synthetic Pi events a voice turn adds to the transcript, in the
+/// same shape the transcription tests apply. A user message opens and ends;
+/// the assistant streams one text delta and ends with its final content.
+fn turn_events(user_text: &str, reply_text: &str) -> Vec<Value> {
+    vec![
+        json!({"type": "message_start",
+               "message": {"role": "user", "content": user_text}}),
+        json!({"type": "message_end",
+               "message": {"role": "user", "content": user_text,
+                            "stopReason": "stop"}}),
+        json!({"type": "message_start",
+               "message": {"role": "assistant", "content": []}}),
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_start", "contentIndex": 0}}),
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "contentIndex": 0, "delta": reply_text}}),
+        json!({"type": "message_end",
+               "message": {"role": "assistant", "stopReason": "stop",
+                            "content": [{"type": "text", "text": reply_text}]}}),
+    ]
+}
+
 /// Which slice owns one incoming Desktop record. A record is routed to the
 /// permission slice only when it is a permission response or the advertised
 /// permission event; supervision owns its responses and events; subscription
@@ -1121,7 +1162,7 @@ mod tests {
     use super::{
         DesktopRoute, GIT_REFRESH_INTERVAL, NotifyTarget, design_canvas, git_refresh_wait,
         notice_level, notify_target, queued_count, route_desktop_widget, tool_design_canvas,
-        tool_output,
+        tool_output, turn_events,
     };
     use crate::features::browser::CanvasNotice;
     use crate::features::session::state::TurnActivity;
@@ -1566,5 +1607,30 @@ mod tests {
             route_desktop_widget(&changed, None),
             DesktopRoute::Review
         ));
+    }
+
+    #[test]
+    fn voice_turn_events_have_the_transcript_shape() {
+        assert_eq!(
+            turn_events("hola", "respuesta"),
+            vec![
+                json!({"type": "message_start",
+                       "message": {"role": "user", "content": "hola"}}),
+                json!({"type": "message_end",
+                       "message": {"role": "user", "content": "hola",
+                                    "stopReason": "stop"}}),
+                json!({"type": "message_start",
+                       "message": {"role": "assistant", "content": []}}),
+                json!({"type": "message_update", "assistantMessageEvent": {
+                    "type": "text_start", "contentIndex": 0}}),
+                json!({"type": "message_update", "assistantMessageEvent": {
+                    "type": "text_delta", "contentIndex": 0, "delta": "respuesta"}}),
+                json!({"type": "message_end",
+                       "message": {"role": "assistant", "stopReason": "stop",
+                                    "content": [{"type": "text", "text": "respuesta"}]}}),
+            ]
+        );
+        // An empty reply still opens and settles an assistant item.
+        assert_eq!(turn_events("", "").len(), 6);
     }
 }

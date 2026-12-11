@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gentle_core::{interface_size, keymap};
-use gpui_kit::component::{Theme, ThemeMode, TitleBar};
+use gpui_kit::component::{Theme, ThemeMode, TitleBar, WindowExt as _, notification::Notification};
 use gpui_kit::*;
 use shortcuts::command;
 
@@ -26,8 +26,8 @@ use crate::features::workspace::{
     ResizePaneLeft, ResizePaneRight, ResizePaneUp, TogglePaneMode, TogglePaneZoom,
 };
 use crate::{
-    features::app_update, features::files, features::session, features::workspace,
-    platform::instance, shared::assets, shared::language, shared::themes,
+    features::app_update, features::files, features::session, features::voice::push_to_talk,
+    features::workspace, platform::instance, shared::assets, shared::language, shared::themes,
 };
 
 actions!(gentle, [ZoomIn, ZoomOut, ActualSize]);
@@ -243,6 +243,7 @@ pub fn run(
         // Requests from later launches: bring this window forward and act on them.
         // Weak, so quitting releases the workspace (and stops its tabs' backends).
         let workspace = workspace.downgrade();
+        let voice_workspace = workspace.clone();
         cx.spawn(async move |cx| {
             while let Ok(incoming) = requests.recv().await {
                 let request = match incoming {
@@ -296,6 +297,65 @@ pub fn run(
             }
         })
         .detach();
+        // Voice outcomes arrive from the round thread. The active tab is
+        // resolved through this window's workspace; a closed window or a tab
+        // without an agent logs and drops the turn instead of panicking.
+        // A notice has no session to live in, so the window shows it
+        // whether or not a tab is open.
+        let history_set = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(turns) = push_to_talk::subscribe_turns() {
+            cx.spawn(async move |cx| {
+                while let Ok(outcome) = turns.recv().await {
+                    let mut handled = false;
+                    cx.update(|cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            match &outcome {
+                                push_to_talk::VoiceOutcome::Notice { key, detail } => {
+                                    let mut text = language::text(cx, key);
+                                    if !detail.is_empty() {
+                                        text = text.replace("{}", detail);
+                                    }
+                                    window.push_notification(Notification::warning(text), cx);
+                                    handled = true;
+                                }
+                                push_to_talk::VoiceOutcome::Turn { user, reply } => {
+                                    let _ = voice_workspace.update(cx, |workspace, cx| {
+                                        let Some(session) = workspace.active_session() else {
+                                            return;
+                                        };
+                                        // The session file exists once the tab has a
+                                        // conversation; wire the history source on
+                                        // the first turn that can see it.
+                                        if !history_set.load(std::sync::atomic::Ordering::Acquire)
+                                            && let Some(file) = session.read(cx).session_file()
+                                        {
+                                            let source = move || {
+                                                std::fs::read_to_string(&file).unwrap_or_default()
+                                            };
+                                            push_to_talk::set_history_source(source);
+                                            history_set
+                                                .store(true, std::sync::atomic::Ordering::Release);
+                                        }
+                                        session.update(cx, |session, cx| {
+                                            session.inject_turn(user, reply, window, cx);
+                                        });
+                                        handled = true;
+                                    });
+                                }
+                            }
+                        });
+                    });
+                    if !handled && let push_to_talk::VoiceOutcome::Turn { user, reply } = &outcome {
+                        eprintln!(
+                            "nova: voice turn dropped: no active session ({} chars in, {} out)",
+                            user.chars().count(),
+                            reply.chars().count()
+                        );
+                    }
+                }
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }

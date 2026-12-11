@@ -165,30 +165,54 @@ pub fn synthesize(
     Ok(audio)
 }
 
-/// Leading/trailing silence trim from `kokoro_onnx/trim.py`: frame RMS in dB,
-/// reference = peak frame, 60 dB threshold, 2048/512 frame/hop, centers padded.
-pub fn trim_silence(samples: &[f32]) -> Vec<f32> {
-    const FRAME: usize = 2048;
-    const HOP: usize = 512;
-    const TOP_DB: f32 = 60.0;
-    const AMIN: f32 = 1e-10;
+/// The RMS window and hop shared by silence trimming and lip-sync.
+pub const ENVELOPE_FRAME: usize = 2048;
+pub const ENVELOPE_HOP: usize = 512;
+const AMIN: f32 = 1e-10;
 
+/// One RMS amplitude per 2048-sample window, hopping 512 samples, with the
+/// same centered padding as `kokoro_onnx/trim.py`. This is the envelope the
+/// waifu replays during playback.
+pub fn frame_levels(samples: &[f32]) -> Vec<f32> {
     if samples.is_empty() {
         return Vec::new();
     }
-    let pad = FRAME / 2;
+    let pad = ENVELOPE_FRAME / 2;
     let mut padded = vec![0.0; samples.len() + 2 * pad];
     padded[pad..pad + samples.len()].copy_from_slice(samples);
-    if padded.len() < FRAME {
-        padded.resize(FRAME, 0.0);
+    if padded.len() < ENVELOPE_FRAME {
+        padded.resize(ENVELOPE_FRAME, 0.0);
     }
-    let frames = 1 + (padded.len() - FRAME) / HOP;
+    let frames = 1 + (padded.len() - ENVELOPE_FRAME) / ENVELOPE_HOP;
     let mut levels = Vec::with_capacity(frames);
     for frame in 0..frames {
-        let window = &padded[frame * HOP..frame * HOP + FRAME];
-        let mean_square = window.iter().map(|value| value * value).sum::<f32>() / FRAME as f32;
-        levels.push(10.0 * mean_square.max(AMIN * AMIN).log10());
+        let window = &padded[frame * ENVELOPE_HOP..frame * ENVELOPE_HOP + ENVELOPE_FRAME];
+        let mean_square =
+            window.iter().map(|value| value * value).sum::<f32>() / ENVELOPE_FRAME as f32;
+        levels.push(mean_square.sqrt());
     }
+    levels
+}
+
+/// Duration of one envelope frame at Kokoro's 24 kHz sample rate, rounded to
+/// the nearest millisecond.
+pub fn envelope_frame_ms() -> u64 {
+    (ENVELOPE_HOP as u64 * 1_000 + SAMPLE_RATE as u64 / 2) / SAMPLE_RATE as u64
+}
+
+/// Leading/trailing silence trim from `kokoro_onnx/trim.py`: frame RMS in dB,
+/// reference = peak frame, 60 dB threshold, 2048/512 frame/hop, centers padded.
+pub fn trim_silence(samples: &[f32]) -> Vec<f32> {
+    const TOP_DB: f32 = 60.0;
+
+    let levels = frame_levels(samples);
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    let levels: Vec<f32> = levels
+        .into_iter()
+        .map(|rms| 20.0 * rms.max(AMIN).log10())
+        .collect();
     let reference = levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let non_silent: Vec<bool> = levels
         .iter()
@@ -198,8 +222,8 @@ pub fn trim_silence(samples: &[f32]) -> Vec<f32> {
         return Vec::new();
     };
     let last = non_silent.iter().rposition(|kept| *kept).unwrap_or(first);
-    let start = (first * HOP).min(samples.len());
-    let end = ((last + 1) * HOP).min(samples.len());
+    let start = (first * ENVELOPE_HOP).min(samples.len());
+    let end = ((last + 1) * ENVELOPE_HOP).min(samples.len());
     samples[start..start.max(end)].to_vec()
 }
 
@@ -230,7 +254,14 @@ impl KokoroTTS {
         self
     }
 
-    pub fn speak(&self, text: &str) -> Result<(), VoiceError> {
+    /// Speak `text`, handing the synthesized samples to `on_samples` just
+    /// before the blocking playback. T7 uses the callback to publish the
+    /// amplitude timeline that drives the waifu's mouth.
+    pub fn speak_with(
+        &self,
+        text: &str,
+        on_samples: impl FnOnce(&[f32]),
+    ) -> Result<(), VoiceError> {
         let config = config_from_env()?;
         if !config.enabled {
             return Ok(());
@@ -242,6 +273,7 @@ impl KokoroTTS {
         let model = config.model_dir.join(gentle_core::voice::MODEL_FILE_NAME);
         let voices = config.model_dir.join(gentle_core::voice::VOICES_FILE_NAME);
         let samples = synthesize(&sanitize_for_speech(text), &voice, &lang, &model, &voices)?;
+        on_samples(&samples);
 
         let temp = tempfile::Builder::new()
             .prefix("nova-kokoro-")
@@ -252,6 +284,11 @@ impl KokoroTTS {
             .map_err(|err| VoiceError::audio_write_failed(&err.to_string()))?;
         player::play_wav(&wav, &player)?;
         Ok(()) // tempdir cleanup deletes the WAV after playback
+    }
+
+    /// Local TTS with Ana's public contract.
+    pub fn speak(&self, text: &str) -> Result<(), VoiceError> {
+        self.speak_with(text, |_| {})
     }
 }
 
@@ -274,6 +311,24 @@ mod tests {
         assert!(trimmed.len() < samples.len(), "silence must be trimmed");
         assert!(!trimmed.is_empty());
         assert!(trim_silence(&[]).is_empty());
+    }
+
+    #[test]
+    fn frame_levels_are_deterministic_and_separate_silence_from_speech() {
+        const FRAME: usize = 2048;
+        const HOP: usize = 512;
+        let silent = vec![0.0_f32; FRAME + HOP];
+        let silence = frame_levels(&silent);
+        assert_eq!(silence.len(), 6);
+        assert!(silence.iter().all(|level| *level == 0.0));
+
+        let mut loud = silent.clone();
+        loud[FRAME / 2..FRAME].fill(0.7);
+        let levels = frame_levels(&loud);
+        assert_eq!(levels.len(), silence.len());
+        assert!(levels.iter().any(|level| *level > 0.45), "{levels:?}");
+        assert_eq!(levels, frame_levels(&loud), "the envelope is deterministic");
+        assert!(frame_levels(&[]).is_empty());
     }
 
     #[test]

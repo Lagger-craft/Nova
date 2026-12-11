@@ -96,11 +96,13 @@ impl VoiceError {
     }
 
     pub fn recording_failed(recorder: &str, detail: &str) -> Self {
-        Self::new(format!("recording failed ({recorder}: {detail})"))
+        // The stage is the toast's own prefix (`voice.notice.recording_failed`),
+        // so the message names the recorder instead of repeating it.
+        Self::new(format!("{recorder} could not start: {detail}"))
     }
 
     pub fn recording_incomplete(recorder: &str, status: i32) -> Self {
-        Self::new(format!("recording failed ({recorder} exit {status})"))
+        Self::new(format!("{recorder} exited {status} before writing the WAV"))
     }
 
     pub fn voxtype_missing() -> Self {

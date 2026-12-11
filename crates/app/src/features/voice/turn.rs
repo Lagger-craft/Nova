@@ -1,22 +1,22 @@
 //! Streaming LLM transport for T7: send a core `Request` with ureq and feed
 //! the response bytes into the incremental SSE parser in `gentle_core::llm`.
-//!
-//! No conversation state, UI injection or TTS lives here (unit B).
+//! [`round`] adds the shared, compacted session history and the configured
+//! system prompt; UI injection and TTS still live outside this module.
 
 use std::fmt;
 use std::io::Read as _;
+use std::path::Path;
 use std::time::Duration;
 
-use gentle_core::llm::{ApiStyle, Request, SseParser, StreamEvent};
+use gentle_core::llm::{
+    ApiStyle, Config, LlmError, Message, Request, SseParser, StreamEvent, build_request,
+};
+use serde_json::Value;
 
 const ERROR_SNIPPET_CHARS: usize = 512;
 /// Cap for reading a non-2xx diagnostic body: a proxy error page can be a
 /// huge HTML document, and the snippet is all we keep.
 const ERROR_BODY_BYTES: u64 = 4 * 1024;
-/// Leftover bytes waiting for complete UTF-8 characters: a legitimate
-/// incomplete tail is at most 3 bytes, so anything past this is invalid
-/// data piling up and the stream must fail instead of growing.
-const MAX_PENDING: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_CHUNK: usize = 8 * 1024;
@@ -30,6 +30,8 @@ pub enum TurnError {
     Http { status: u16, snippet: String },
     /// The SSE stream ended without a `Finish` event, or was malformed.
     Stream(String),
+    /// The config file is missing, unreadable, invalid, or lacks a key.
+    Config(LlmError),
 }
 
 impl fmt::Display for TurnError {
@@ -38,6 +40,7 @@ impl fmt::Display for TurnError {
             Self::Transport(message) => f.write_str(message),
             Self::Http { status, snippet } => write!(f, "HTTP {status}: {snippet}"),
             Self::Stream(message) => f.write_str(message),
+            Self::Config(error) => write!(f, "LLM configuration: {error}"),
         }
     }
 }
@@ -65,6 +68,79 @@ fn collect(events: Vec<StreamEvent>, reply: &mut String, finished: &mut bool) {
             StreamEvent::Reasoning(_) | StreamEvent::ToolCall { .. } => {}
         }
     }
+}
+
+/// Text a Pi message carries: a plain string or its `text` content blocks.
+/// Tool calls, tool results and other blocks add nothing to this loop (T7
+/// runs without tools).
+fn message_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                (block["type"].as_str() == Some("text"))
+                    .then(|| block["text"].as_str())
+                    .flatten()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The session's shared context, via the same compaction rules Pi uses
+/// (`gentle_core::sessions::branch::messages`). The config's system prompt
+/// is always first in the request; history is only appended to it.
+pub fn context_messages(session_text: &str) -> Vec<Message> {
+    let Some(entries) = gentle_core::sessions::branch::messages(session_text) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| match entry["role"].as_str()? {
+            "user" => Some(Message::User(message_text(&entry["content"]))),
+            "assistant" => Some(Message::Assistant {
+                text: message_text(&entry["content"]),
+                tool_calls: Vec::new(),
+            }),
+            // The newest compaction stands for everything it summarized.
+            "compactionSummary" => entry["summary"]
+                .as_str()
+                .map(|s| Message::User(s.to_owned())),
+            _ => None,
+        })
+        .filter(|message| match message {
+            Message::User(text) => !text.is_empty(),
+            Message::Assistant { text, .. } => !text.is_empty(),
+            Message::ToolResult { .. } => false,
+        })
+        .collect()
+}
+
+/// One complete voice round: load the config, build a tool-free request from
+/// the shared context plus the latest transcript, and stream the reply.
+/// The caller supplies `session_text` (the active session file) so the loop
+/// sees the same compacted history as the window.
+pub fn round(
+    session_text: &str,
+    transcript: &str,
+    config_path: &Path,
+) -> Result<String, TurnError> {
+    let config = Config::load(config_path).map_err(TurnError::Config)?;
+    let provider = config.provider(None).map_err(TurnError::Config)?;
+    let key = config.resolve_key(provider).map_err(TurnError::Config)?;
+    let mut messages = context_messages(session_text);
+    messages.push(Message::User(transcript.to_owned()));
+    let request = build_request(
+        provider,
+        key.as_deref(),
+        &messages,
+        &provider.default_model,
+        Some(config.system_prompt()),
+        None,
+    );
+    stream_text(&request, provider.api_style)
 }
 
 /// Perform one streaming request and collect the assistant's text reply.
@@ -118,11 +194,6 @@ pub fn stream_text(request: &Request, style: ApiStyle) -> Result<String, TurnErr
             break;
         }
         pending.extend_from_slice(&chunk[..read]);
-        if pending.len() > MAX_PENDING {
-            return Err(TurnError::Stream(
-                "invalid UTF-8 bytes accumulated in LLM stream".into(),
-            ));
-        }
         // A UTF-8 character can straddle two reads; only hand the parser
         // complete characters, keeping the remainder for the next read.
         loop {
@@ -299,6 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn single_oversized_read_is_not_mistaken_for_invalid_utf8() {
+        // On localhost a whole SSE event larger than MAX_PENDING can arrive
+        // in one read; the stream must accept it as valid UTF-8.
+        let long = "A".repeat(6000);
+        let body = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{long}\"}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"!\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+        );
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut answer = head.into_bytes();
+        answer.extend_from_slice(body.as_bytes());
+        let (reply, _) = run(ApiStyle::Chat, answer);
+        assert_eq!(reply.unwrap(), format!("{long}!"));
+    }
+
+    #[test]
     fn non_utf8_error_body_survives_lossily() {
         let head = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
             .as_bytes()
@@ -403,5 +492,147 @@ mod tests {
         let message = error.to_string();
         assert!(matches!(error, TurnError::Stream(_)), "{message}");
         assert!(message.contains("finish"), "{message}");
+    }
+
+    fn session(entries: &[serde_json::Value]) -> String {
+        let mut text = r#"{"type":"session","version":3,"id":"s1"}
+"#
+        .to_string();
+        for entry in entries {
+            text.push_str(&entry.to_string());
+            text.push('\n');
+        }
+        text
+    }
+
+    fn entry(id: &str, parent: Option<&str>, message: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "type": "message", "id": id, "parentId": parent,
+            "message": message,
+        })
+    }
+
+    fn config_at(dir: &std::path::Path, base_url: &str) -> std::path::PathBuf {
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "default_provider = \"local\"\nsystem_prompt = \"SYS\"\n\n[providers.local]\nbase_url = \"{base_url}\"\napi_style = \"chat\"\napi_key_env = \"\"\ndefault_model = \"test-model\"\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn context_messages_map_compacted_session_history_and_drop_tool_noise() {
+        use gentle_core::llm::Message;
+
+        let history = session(&[
+            entry(
+                "a",
+                None,
+                serde_json::json!({"role": "user", "content": [{"type": "text", "text": "older"}]}),
+            ),
+            entry(
+                "b",
+                Some("a"),
+                serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "answer"}]}),
+            ),
+            entry(
+                "c",
+                Some("b"),
+                serde_json::json!({"role": "assistant", "content": [
+                    {"type": "text", "text": "with tool"},
+                    {"type": "toolCall", "name": "read"}
+                ]}),
+            ),
+            entry(
+                "d",
+                Some("c"),
+                serde_json::json!({"role": "toolResult", "content": [{"type": "text", "text": "noise"}]}),
+            ),
+            serde_json::json!({"type": "compaction", "id": "e", "parentId": "d",
+                "summary": "earlier work", "firstKeptEntryId": "b"}),
+            entry(
+                "f",
+                Some("e"),
+                serde_json::json!({"role": "user", "content": "kept"}),
+            ),
+        ]);
+        assert_eq!(
+            context_messages(&history),
+            vec![
+                Message::User("earlier work".into()),
+                Message::Assistant {
+                    text: "answer".into(),
+                    tool_calls: Vec::new(),
+                },
+                Message::Assistant {
+                    text: "with tool".into(),
+                    tool_calls: Vec::new(),
+                },
+                Message::User("kept".into()),
+            ]
+        );
+        assert!(context_messages("not a session").is_empty());
+    }
+
+    #[test]
+    fn round_returns_the_reply_with_system_first_and_no_tools() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Reply\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (url, server) = serve(response("200 OK", body));
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_at(dir.path(), &url);
+        let history = session(&[entry(
+            "a",
+            None,
+            serde_json::json!({"role": "user", "content": "before"}),
+        )]);
+
+        let reply = round(&history, "now", &path).unwrap();
+        assert_eq!(reply, "Reply!");
+        let sent = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(
+            sent.starts_with("POST /v1/llm/chat/completions HTTP/1.1"),
+            "{sent}"
+        );
+        let sent_body = sent.split_once("\r\n\r\n").unwrap().1;
+        let json: serde_json::Value = serde_json::from_str(sent_body).unwrap();
+        assert_eq!(json["system"], serde_json::Value::Null);
+        assert!(json.get("tools").is_none(), "{json}");
+        let messages = json["messages"].as_array().unwrap();
+        let roles: Vec<_> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["system", "user", "user"]);
+        assert_eq!(messages[0]["content"], "SYS");
+        assert_eq!(messages[1]["content"], "before");
+        assert_eq!(messages[2]["content"], "now");
+        assert_eq!(json["model"], "test-model");
+    }
+
+    #[test]
+    fn a_missing_or_invalid_config_is_a_typed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.toml");
+        let error = round("", "hola", &missing).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TurnError::Config(gentle_core::llm::LlmError::NotFound { .. })
+            ),
+            "{error:?}"
+        );
+
+        let broken = dir.path().join("broken.toml");
+        std::fs::write(&broken, "default_provider = \"nope\"\n").unwrap();
+        let error = round("", "hola", &broken).unwrap_err();
+        assert!(matches!(error, TurnError::Config(_)), "{error:?}");
     }
 }

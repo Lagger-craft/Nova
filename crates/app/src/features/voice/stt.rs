@@ -148,6 +148,15 @@ pub fn recorder_argv(
     }
 }
 
+/// The round's WAV path is fixed, so a recorder that never writes (a press
+/// shorter than the device takes to open it, a busy source) must not leave
+/// the previous round's audio to be transcribed as this press's words.
+/// Clearing it before the child starts is what makes `Recorder::stop`'s
+/// `is_file` check mean "this recording wrote something".
+fn clear_previous_recording(out: &Path) {
+    let _ = std::fs::remove_file(out);
+}
+
 /// Capture source: `$NOVA_MIC_DEVICE`, else `pactl get-default-source`, else
 /// "default" (ALSA's default device).
 pub fn capture_source() -> String {
@@ -187,6 +196,7 @@ pub fn start_recording(out: &Path, max_seconds: Option<f32>) -> Result<Recorder,
     )
     .ok_or_else(VoiceError::no_recorder)?;
     let recorder = argv[0].clone();
+    clear_previous_recording(out);
     let child = Command::new(&argv[0])
         .args(&argv[1..])
         .spawn()
@@ -231,6 +241,10 @@ pub fn last_stdout_line(text: &str) -> String {
         .to_owned()
 }
 
+/// voxtype's stdout notice when the VAD found no speech. It is a status
+/// line, never the user's words, and must not reach the LLM.
+const VOXTYPE_NO_SPEECH: &str = "No speech detected";
+
 /// Transcribe with an explicit binary (test seam). A zero-frame WAV returns
 /// "" without spawning voxtype; a failing exit status becomes `VoiceError`
 /// with voxtype's final stderr line.
@@ -253,7 +267,11 @@ pub fn transcribe_with(wav: &Path, binary: &Path) -> Result<String, VoiceError> 
             detail,
         ));
     }
-    Ok(last_stdout_line(&String::from_utf8_lossy(&output.stdout)))
+    let transcript = last_stdout_line(&String::from_utf8_lossy(&output.stdout));
+    if transcript.starts_with(VOXTYPE_NO_SPEECH) {
+        return Ok(String::new());
+    }
+    Ok(transcript)
 }
 
 pub fn transcribe(wav: &Path) -> Result<String, VoiceError> {
@@ -318,6 +336,42 @@ mod tests {
             transcribe_with(Path::new("/tmp/any.wav"), &script).unwrap(),
             "hola mundo"
         );
+    }
+
+    #[test]
+    fn voxtype_no_speech_notice_is_not_a_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-voxtype");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'No speech detected, skipping transcription.\\n'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            transcribe_with(Path::new("/tmp/any.wav"), &script).unwrap(),
+            "",
+            "voxtype's no-speech notice must not become a transcript"
+        );
+    }
+
+    #[test]
+    fn a_previous_rounds_wav_never_survives_into_the_next_press() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("nova-push-to-talk.wav");
+        std::fs::write(&out, b"last round's words").unwrap();
+        clear_previous_recording(&out);
+        assert!(
+            !out.exists(),
+            "the previous round's audio must be gone before the recorder starts"
+        );
+        // A missing file is the normal case for a first press: no error.
+        clear_previous_recording(&out);
+        assert!(!out.exists());
     }
 
     #[test]

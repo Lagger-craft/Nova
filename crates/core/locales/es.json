@@ -3573,5 +3573,9 @@
   "files.tree.tab.files": "Archivos",
   "files.tree.tab.changes": "Cambios",
   "files.tree.tab.branches": "Ramas",
-  "files.tree.tab.history": "Historial"
+  "files.tree.tab.history": "Historial",
+  "voice.notice.llm_failed": "No se pudo obtener una respuesta: {}",
+  "voice.notice.no_speech": "No se detectó voz en la grabación.",
+  "voice.notice.recording_failed": "No se pudo grabar: {}",
+  "voice.notice.transcription_failed": "La transcripción falló: {}"
 }

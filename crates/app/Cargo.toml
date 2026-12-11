@@ -60,7 +60,7 @@ libloading = "0.9"
 libc = "0.2"
 ndarray = "0.17"
 ndarray-npy = "0.11"
-ort = { version = "=2.0.0-rc.12", features = ["ndarray"] }
+ort = { version = "=2.0.0-rc.15", features = ["ndarray"] }
 tempfile = "3"
 
 # UI tests drive real views in headless windows (GPUI's `TestAppContext`):

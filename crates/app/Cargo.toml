@@ -98,7 +98,7 @@ zbus = { version = "5", default-features = false, features = ["async-io"] }
 # its own glib (WebKitGTK's gtk 0.18 keeps glib 0.18).
 gstreamer = "0.24"
 gstreamer-app = "0.24"
-gstreamer-video = "0.24"
+gstreamer-video = "0.25"
 
 # The in-app browser on Windows: WebView2 in a popup owned by the window (GPUI
 # composites above child windows), rounded by DWM on Windows 11.

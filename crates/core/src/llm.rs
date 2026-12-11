@@ -12,7 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
-const DEFAULT_SYSTEM_PROMPT: &str = "You are Nova, a personal assistant.";
+const DEFAULT_SYSTEM_PROMPT: &str =
+    "You are Nova, a personal assistant. Always respond in Spanish.";
 
 /// `$XDG_CONFIG_HOME/nova/config.toml`, or `~/.config/nova/config.toml`.
 pub fn default_config_path() -> PathBuf {
@@ -1358,6 +1359,21 @@ default_model = "claude"
         let cfg = Config::load(&path).unwrap();
         assert_eq!(cfg.system_prompt(), DEFAULT_SYSTEM_PROMPT);
         assert_eq!(cfg.system_prompt.as_deref(), None);
+    }
+
+    #[test]
+    fn placeholder_system_prompt_answers_in_spanish() {
+        let dir = TestDir::new("spanish");
+        let path = dir.write(
+            "config.toml",
+            "default_provider = \"x\"\n[providers.x]\nbase_url = \"http://localhost\"\n",
+        );
+        let cfg = Config::load(&path).unwrap();
+        assert!(
+            cfg.system_prompt().contains("Spanish"),
+            "the placeholder must keep replies in Spanish: {:?}",
+            cfg.system_prompt()
+        );
     }
 
     #[test]

@@ -314,3 +314,28 @@ impl Render for WaifuView {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Overlay, apply, ensure_global};
+    use gentle_core::waifu::{SpeechEnvelope, WaifuEvent, WaifuState};
+    use gpui_kit::TestAppContext;
+
+    /// The envelope only animates a mouth that is already speaking: it can
+    /// never move the waifu into `Speaking` by itself, and `Speaking(true)`
+    /// discards a stale timeline before a fresh one arrives.
+    #[gpui::test]
+    fn an_envelope_cannot_enter_speaking_by_itself(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            ensure_global(cx);
+            apply(WaifuEvent::Envelope(SpeechEnvelope::new(50, vec![1.0])), cx);
+            assert_eq!(cx.global::<Overlay>().state, WaifuState::Idle);
+            assert!(cx.global::<Overlay>().envelope.is_some());
+            apply(WaifuEvent::Speaking(true), cx);
+            assert_eq!(cx.global::<Overlay>().state, WaifuState::Speaking);
+            assert!(cx.global::<Overlay>().envelope.is_none());
+            apply(WaifuEvent::Speaking(false), cx);
+            assert_eq!(cx.global::<Overlay>().state, WaifuState::Idle);
+        });
+    }
+}

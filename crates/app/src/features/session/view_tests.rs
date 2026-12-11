@@ -7244,3 +7244,43 @@ fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
     snapshot(cx, "d", &finished);
     assert!(kept(cx));
 }
+
+/// A finished voice round lands as a user message and an assistant reply,
+/// shaped exactly as the round thread published them (item-6 injection glue).
+#[gpui::test]
+fn injected_voice_turn_lands_in_the_transcript(cx: &mut TestAppContext) {
+    use gentle_core::transcript::{Block, Item};
+
+    let (view, cx) = tab(cx);
+    view.update_in(cx, |view, window, cx| {
+        view.inject_turn("hola", "respuesta", window, cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.transcript.items.len(),
+            2,
+            "the spoken prompt and its reply: {:?}",
+            view.transcript.items
+        );
+        let Item::User { text, images } = &view.transcript.items[0] else {
+            panic!("the first item is the spoken prompt");
+        };
+        assert_eq!(text, "hola");
+        assert!(images.is_empty());
+        let Item::Assistant {
+            blocks,
+            streaming,
+            error,
+        } = &view.transcript.items[1]
+        else {
+            panic!("the second item is the reply");
+        };
+        assert!(!streaming, "the injected turn is already finished");
+        assert!(error.is_none());
+        assert!(
+            matches!(blocks.as_slice(), [Block::Text(text)] if text == "respuesta"),
+            "one text block with the reply: {blocks:?}"
+        );
+        assert_eq!(view.transcript.streaming_item(), None);
+    });
+}

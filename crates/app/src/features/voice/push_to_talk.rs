@@ -55,9 +55,26 @@ type TurnChannel = (
 );
 static TURNS: OnceLock<TurnChannel> = OnceLock::new();
 
-/// The active session's JSONL text, supplied by the window once it has a
-/// handle on the open tab. Until then the loop has no history.
-static HISTORY_SOURCE: OnceLock<Mutex<Box<dyn Fn() -> String + Send + Sync>>> = OnceLock::new();
+/// A round's history request, answered by the window with the active
+/// session's JSONL text. The reply is a std mpsc channel so the round
+/// thread can wait for it with a deadline.
+type HistoryReply = std::sync::mpsc::Sender<String>;
+type HistoryChannel = (
+    async_channel::Sender<HistoryReply>,
+    Mutex<Option<async_channel::Receiver<HistoryReply>>>,
+);
+static HISTORY: OnceLock<HistoryChannel> = OnceLock::new();
+
+/// How long a round waits for the window's answer before it talks to the
+/// model without history: a closed or busy window must not stall the voice.
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn history() -> &'static HistoryChannel {
+    HISTORY.get_or_init(|| {
+        let (tx, rx) = async_channel::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
 
 fn turns() -> &'static TurnChannel {
     TURNS.get_or_init(|| {
@@ -75,18 +92,21 @@ fn publish(outcome: VoiceOutcome) {
     let _ = turns().0.try_send(outcome);
 }
 
-/// Let the window supply the open session's compacted history.
-pub fn set_history_source(source: impl Fn() -> String + Send + Sync + 'static) {
-    if HISTORY_SOURCE.set(Mutex::new(Box::new(source))).is_err() {
-        eprintln!("nova: voice history source was already configured");
-    }
+/// The GPUI side takes the receiving end once, at startup.
+pub fn subscribe_history() -> Option<async_channel::Receiver<HistoryReply>> {
+    history().1.lock().ok()?.take()
 }
 
+/// The active session's history, asked of the window right before the
+/// model is called: the first press and every later session switch see the
+/// conversation as it is at that moment. A window that cannot answer
+/// leaves the round without history instead of blocking it.
 fn history_text() -> String {
-    HISTORY_SOURCE
-        .get()
-        .and_then(|slot| slot.lock().ok().map(|source| source()))
-        .unwrap_or_default()
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    if history().0.try_send(reply_tx).is_err() {
+        return String::new();
+    }
+    reply_rx.recv_timeout(HISTORY_TIMEOUT).unwrap_or_default()
 }
 
 fn claim_round(slot: &AtomicBool) -> bool {
@@ -370,6 +390,41 @@ mod tests {
                 key: "voice.notice.llm_failed",
                 detail: "connection refused".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn round_guard_releases_the_busy_slot_when_dropped() {
+        let guard = RoundGuard::claim().expect("first claim");
+        assert!(round_busy());
+        assert!(RoundGuard::claim().is_none());
+        drop(guard);
+        assert!(!round_busy());
+        drop(RoundGuard::claim().expect("claim after drop"));
+    }
+
+    /// The round asks the window for history when it is about to call the
+    /// model — never from a source installed after an earlier turn — and a
+    /// window that cannot answer costs the round its history, not its run.
+    #[test]
+    fn history_is_asked_for_at_round_time() {
+        let requests = subscribe_history().expect("the history channel");
+        let answering = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok(reply) = requests.recv_blocking() else {
+                    break;
+                };
+                let _ = reply.send("sesión previa".to_owned());
+            }
+            requests
+        });
+        assert_eq!(history_text(), "sesión previa");
+        assert_eq!(history_text(), "sesión previa", "every round asks again");
+        drop(answering.join().expect("the answering thread"));
+        assert_eq!(
+            history_text(),
+            "",
+            "no window means no history, never a wait"
         );
     }
 }

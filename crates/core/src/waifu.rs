@@ -14,12 +14,33 @@ pub enum WaifuState {
 }
 
 /// The events the app can feed into [`WaifuState`]. `Listening(false)` is the
-/// end of a push-to-talk round; `Speaking` is T7's lip-sync API.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// end of a push-to-talk round; `Speaking` is T7's lip-sync API, optionally
+/// followed by the amplitude timeline of the speech being played.
+#[derive(Clone, Debug, PartialEq)]
 pub enum WaifuEvent {
     Listening(bool),
     Speaking(bool),
+    Envelope(SpeechEnvelope),
 }
+
+/// Kokoro's frame RMS timeline, replayed during playback so the mouth moves
+/// with the speech instead of a fixed timer. Frames are in playback order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeechEnvelope {
+    /// Duration of one frame, in milliseconds.
+    pub frame_ms: u64,
+    /// RMS amplitude of each frame.
+    pub levels: Vec<f32>,
+}
+
+impl SpeechEnvelope {
+    pub fn new(frame_ms: u64, levels: Vec<f32>) -> Self {
+        Self { frame_ms, levels }
+    }
+}
+
+/// RMS an amplitude frame must reach before the mouth opens.
+pub const MOUTH_AMPLITUDE_THRESHOLD: f32 = 0.02;
 
 /// The four frames shipped in `<data dir>/waifu/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,8 +77,34 @@ pub fn frame(mouth_open: bool, eyes_closed: bool) -> Frame {
 pub const DEFAULT_MOUTH_INTERVAL_MS: u64 = 120;
 
 /// Whether the mouth is open at `now_ms` in a toggle cycle starting at zero.
+/// T6's fallback for callers that only publish `Speaking(bool)`.
 pub fn mouth_open(now_ms: u64, interval_ms: u64) -> bool {
     (now_ms / interval_ms.max(1)).is_multiple_of(2)
+}
+
+/// Whether the mouth is open `elapsed_ms` into an envelope timeline.
+/// Silence, an empty or zero-duration timeline and the end of speech all
+/// close the mouth. The threshold is [`MOUTH_AMPLITUDE_THRESHOLD`].
+pub fn mouth_open_from_envelope(envelope: &SpeechEnvelope, elapsed_ms: u64) -> bool {
+    mouth_open_at(
+        &envelope.levels,
+        envelope.frame_ms,
+        elapsed_ms,
+        MOUTH_AMPLITUDE_THRESHOLD,
+    )
+}
+
+/// The pure envelope → mouth decision: the frame covering `elapsed_ms` must
+/// exceed `threshold`. A frame of `frame_ms == 0` and time past the timeline
+/// are both treated as no speech.
+pub fn mouth_open_at(levels: &[f32], frame_ms: u64, elapsed_ms: u64, threshold: f32) -> bool {
+    if frame_ms == 0 {
+        return false;
+    }
+    let frame = elapsed_ms / frame_ms;
+    levels
+        .get(usize::try_from(frame).unwrap_or(usize::MAX))
+        .is_some_and(|level| *level >= threshold)
 }
 
 /// Whether the eyes are closed at `now_ms`, and when the next blink starts.
@@ -132,6 +179,9 @@ impl WaifuState {
                     self
                 }
             }
+            // The timeline only changes how the mouth moves; the state is
+            // still Speaking until `Speaking(false)` ends it.
+            WaifuEvent::Envelope(_) => self,
         }
     }
 }
@@ -234,6 +284,58 @@ mod tests {
         assert_eq!(
             WaifuState::Idle.transition(WaifuEvent::Listening(false)),
             WaifuState::Idle
+        );
+    }
+
+    #[test]
+    fn envelope_mouth_follows_amplitude_and_closes_at_the_end() {
+        let envelope = SpeechEnvelope::new(50, vec![0.0, 0.5, 0.01, 0.9]);
+        for (elapsed_ms, open) in [
+            (0, false),
+            (49, false),
+            (50, true),
+            (99, true),
+            (100, false),
+            (150, true),
+            (199, true),
+            (200, false),
+            (10_000, false),
+        ] {
+            assert_eq!(
+                mouth_open_from_envelope(&envelope, elapsed_ms),
+                open,
+                "at {elapsed_ms}ms"
+            );
+        }
+        assert!(!mouth_open_from_envelope(
+            &SpeechEnvelope::new(0, vec![1.0]),
+            0
+        ));
+        assert!(!mouth_open_from_envelope(
+            &SpeechEnvelope::new(50, vec![]),
+            0
+        ));
+    }
+
+    #[test]
+    fn envelope_threshold_is_configurable_and_silence_is_always_closed() {
+        let levels = [0.0, 0.1, 0.9];
+        assert!(!mouth_open_at(&levels, 40, 0, 0.02));
+        assert!(mouth_open_at(&levels, 40, 40, 0.02));
+        assert!(!mouth_open_at(&levels, 40, 40, 0.5));
+        assert!(mouth_open_at(&levels, 40, 80, 0.5));
+        assert!(!mouth_open_at(&levels, 40, 120, 0.02));
+    }
+
+    #[test]
+    fn an_envelope_event_keeps_the_speaking_state() {
+        let speaking = WaifuState::Idle.transition(WaifuEvent::Speaking(true));
+        assert_eq!(
+            speaking.transition(WaifuEvent::Envelope(SpeechEnvelope::new(
+                50,
+                vec![0.0, 1.0]
+            ))),
+            WaifuState::Speaking
         );
     }
 }

@@ -77,7 +77,7 @@ jobs:
       # exist on Windows runners without symlink privilege (see the ort pin in
       # crates/app/Cargo.toml); create them before the first cargo invocation.
       - name: Pre-create target dirs for ort-sys dylib copy
-        run: mkdir -p target/debug/examples target/debug/deps
+        run: mkdir -p target/debug/examples target/debug/deps target/debug/build/examples target/debug/build/deps
         shell: bash
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: |

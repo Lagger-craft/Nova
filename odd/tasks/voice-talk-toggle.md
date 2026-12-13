@@ -178,3 +178,13 @@ DISCLOSED SIDE EFFECT: the quit-path probe sent close requests to ALL dev.gentle
 windows including the user's Gentle Shell (it did not close; writer acknowledged the missing
 pid filter). Pending: final release build → parent live spot-check (dodge+toggle) → user
 test (T2) → close feature.
+L14 — Parent live spot-check (final release binary): DEFAULT launch shows nova-waifu as
+Overlay layer with NO env var; full toggle chain works end-to-end (`nova --talk` x2 →
+instance socket → record → voxtype → `voice round notice no_speech` for silence — exactly
+right); the portal now fails with the loud new message; isolated instances shut down clean.
+Parent's OWN dodge re-runs failed twice on CLI slips (`--window-title`, and niri 26.04 uses
+`toggle-windowed-fullscreen`), so the parent does NOT personally confirm the move; T4
+writer's four live proofs stand as the evidence, and the user's game test is the final
+word. New fact: RandR primary on this machine is HDMI-A-1 (1080x1920 portrait) — the
+surface correctly anchors there by default; dodge-target == primary here means the visible
+motion is the RETURN-to-pointer direction (and dodge-from-DP-1 when the user works on DP-1).

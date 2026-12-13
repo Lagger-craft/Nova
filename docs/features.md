@@ -336,6 +336,8 @@ Mod+Z { spawn "nova-desktop" "--talk"; }
 
 With no app running, `nova --talk` is an ordinary launch: there is nothing to toggle. Both triggers drive the same state machine, so only one recording runs at a time, and a toggle that arrives while a round is still transcribing or speaking is dropped, exactly like a second press.
 
+Each round tells the model the current local date, time and UTC offset, so a question about the clock or the day needs no tool at all, and it offers two keyless tools it can call before answering. **`get_weather`** reads the city in `NOVA_WEATHER_CITY` (for example `NOVA_WEATHER_CITY="Santiago de Chile"`): Open-Meteo geocodes it without a key and the model reads the current temperature, the feels-like, the wind, the humidity and today plus the next three days in plain words. **`web_search`** searches DuckDuckGo, also without a key, and hands the model the titles, links and snippets of the top five results. The round loops through tool results until the model answers — four model calls at most, the last one with the tools withheld so it always ends in speech — each HTTP call is capped at ten seconds, and every failure arrives as a sentence instead of an error: a timeout, an HTTP status, DuckDuckGo's captcha wall or a city that was never configured all make the answer say it could not check, rather than inventing a forecast.
+
 <p align="right"><a href="#top">Back to top ↑</a></p>
 
 <p align="center">

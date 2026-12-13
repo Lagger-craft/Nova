@@ -34,6 +34,13 @@ push-to-talk hotkey and the waifu overlay are in; the conversational round
 - **Local voice** — speech to text through `voxtype` (sherpa-onnx) and text to
   speech through Kokoro ONNX with espeak-ng phonemes; opt-out with
   `NOVA_VOICE=0`.
+- **Voice round tools** — every `SUPER+Z` round tells the model the current
+  local date and time, and offers it two keyless tools: `get_weather`
+  (Open-Meteo, for the city in `NOVA_WEATHER_CITY`: now, feels-like, wind and
+  the next three days) and `web_search` (DuckDuckGo: the titles, links and
+  snippets of the top five results). The tool loop is bounded to four model
+  calls, each HTTP call is capped at ten seconds, and a failed call reaches
+  the model as a sentence it can say out loud.
 - **Multi-provider LLM** — a strict TOML config
   (`~/.config/nova/config.toml`, honoring `XDG_CONFIG_HOME`) mirroring the
   original Ana layout (`default_provider`, `[providers.NAME]`, `api_style`
@@ -82,6 +89,12 @@ The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
 It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
 (`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
 `NOVA_VOICE=0` to run without any of the programs above.
+
+Weather questions need a city: set `NOVA_WEATHER_CITY` where the app's own
+environment is set, for example `NOVA_WEATHER_CITY="Santiago de Chile"`. It is
+geocoded with Open-Meteo's keyless geocoding API, and without it the assistant
+says it has no location instead of guessing one. Neither the weather nor the
+search needs an API key.
 
 Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 (the bundle's license forbids redistributing the original files).

@@ -1,8 +1,9 @@
-//! The display server the window uses on Linux: X11, through XWayland under
-//! a Wayland session, so the in-app browser can embed WebKitGTK as a child
-//! window (Wayland has none). `GENTLE_SHELL_GPUI_WAYLAND=1` keeps it on
-//! Wayland, and so does WSLg unless that is `0`, since its XWayland windows
-//! wear a frame the app can't remove
+//! The display server the window uses on Linux: the native Wayland one under
+//! a Wayland session, where the desktop overlay (a layer surface) and the
+//! compositor's own scaling live. `GENTLE_SHELL_GPUI_WAYLAND=0` (or `false`)
+//! puts it back on X11, through XWayland under a Wayland session, so the
+//! in-app browser can embed WebKitGTK as a child window (Wayland has none);
+//! WSLg gets the native window like any other Wayland session
 //! (`gentle_core::display_server::linux_window`). Only GPUI is told: the
 //! process keeps `WAYLAND_DISPLAY`, so terminals and agents still run
 //! Wayland programs natively.
@@ -23,9 +24,11 @@ pub fn window() -> DisplayServer {
 }
 
 /// The windowing GPUI starts in when it isn't the one it would pick itself:
-/// X11 under a Wayland session. Programs GPUI launches for the app (a URL's
-/// browser, `xdg-open`) get this environment, so they too start on XWayland
-/// unless they are already running.
+/// X11 under a Wayland session, which now only happens where the session's
+/// variables asked for it (`GENTLE_SHELL_GPUI_WAYLAND=0`, the in-app browser's
+/// opt-out). Programs GPUI launches for the app (a URL's browser, `xdg-open`)
+/// get this environment, so they start on XWayland with the window unless they
+/// are already running.
 #[cfg(target_os = "linux")]
 pub fn windowing() -> Option<gpui_kit::WindowingRequest> {
     let detected = gpui_kit::GraphicalEnvironment::detect();

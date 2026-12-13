@@ -9,6 +9,17 @@ can bind one key press per call.
 
 ## Specs
 
+S8 — (user decision, assistant choice verbatim: "2. Wayland como default del fork") The
+Linux window backend defaults to Wayland-native when a Wayland session is present, so the
+layer-shell waifu (S7) and the desktop overlay are the out-of-box experience. X11/XWayland
+becomes the opt-out: `GENTLE_SHELL_GPUI_WAYLAND=0` restores today's X11 default (for the
+in-app WebKitGTK browser embedding, which is what X11 was the default for — display.rs:
+"Wayland has none"). The pure resolver `gentle_core::display_server::linux_window` is the
+single source of truth; its test seam takes the env values, so RED→GREEN is the whole
+behavioral change. Only the DEFAULT flips — explicit opt-in (`=1`) and WSLg native stay,
+`wayland-only` and `x11-only` sessions are unaffected, and every caller (window(),
+windowing(), waifu gate) keeps reading the same function.
+
 S7 — (user verbatim, 2026-12-13) "La idea es que el overlay de la waifu no esté ligado a
 gentle-shell, sino que esté fijo a nivel del escritorio. Ya que si yo cambio de workspace la
 idea es que me siga." → the waifu becomes a wlr-layer-shell surface (layer `overlay`,
@@ -91,6 +102,13 @@ namespace for niri layer-rules). T4's relocation lives ON TOP of T5 (dynamic out
 of the layer surface, or namespace-scoped niri layer-rule — writer picks with justification).
 Same surface as T3/T4 → strictly sequenced: T3 → T5 → T4. Route: writer. Commit: 1.
 
+T6 — Flip the Linux default backend to Wayland-native per S8: change
+`gentle_core::display_server::linux_window` so a Wayland session defaults to Wayland unless
+the opt-out env is `0`/`false`, updating its unit tests (RED first: assert the new default
+against the old function) and the module doc comments in crates/app/src/platform/display.rs
++ crates/core/src/display_server.rs; add/adjust the `GENTLE_SHELL_GPUI_WAYLAND=0` opt-out
+note. Route: writer. Commit: 1.
+
 ## Log
 
 L1 — Original request verbatim (2026-12-13): "Pueds agregar el bind de SUPER+Z para utilizar el
@@ -128,12 +146,15 @@ hold path cannot see it in this session — tap/tap toggle IS the niri UX. The X
 still hardened (pure 100 ms seam, timestamp-agnostic, 6 tests) for sessions where it does
 carry the hold. Live injected holds proved untestable in isolation (grab needs focus);
 round-trip belongs to T2 with the user.
-L10 — T5 (committed) live findings: layer-shell works and the waifu persists across
+L10 — T5 (a470d1ac) live findings: layer-shell works and the waifu persists across
 workspaces (niri layers entry byte-identical through a real workspace change; character
 kept rendering incl. blink frames; clicks pass through; close-main-window still quits the
 app). BUT Nova's default window backend is X11/XWayland (platform/display.rs prefers X11
 so WebKitGTK browser children embed), where layer-shell silently degrades — so the desktop
-overlay materializes only under `GENTLE_SHELL_GPUI_WAYLAND=1` (existing supported switch),
-with a loud fallback log naming it in default mode. Open human decision: default Wayland
-(desktop waifu everywhere; in-app browser's X11 embedding trades away) vs default X11 vs
-opt-in via the nova-desktop wrapper.
+overlay materialized only under `GENTLE_SHELL_GPUI_WAYLAND=1`, with a loud fallback log
+naming it in default mode.
+L11 — User decision (assistant choice, verbatim): "2. Wayland como default del fork" → S8/T6.
+The browser-vs-overlay trade-off becomes the fork default; `GENTLE_SHELL_GPUI_WAYLAND=0` is
+the documented opt-out. T6 is pure-resolver + tests; the browser embedding itself is NOT
+touched (it degrades as it already does under `GENTLE_SHELL_GPUI_WAYLAND=1`), so no new
+browser code — just the default flip + docs.

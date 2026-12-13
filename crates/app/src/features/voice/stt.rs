@@ -318,6 +318,9 @@ mod tests {
         assert_eq!(last_stdout_line("\n\n"), "");
     }
 
+    // The fake voxtype is a `#!/bin/sh` script, so these tests only run on
+    // unix; a shebang script cannot be spawned on Windows.
+    #[cfg(unix)]
     #[test]
     fn transcribe_takes_last_stdout_line() {
         let dir = tempfile::tempdir().unwrap();
@@ -338,6 +341,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn voxtype_no_speech_notice_is_not_a_transcript() {
         let dir = tempfile::tempdir().unwrap();

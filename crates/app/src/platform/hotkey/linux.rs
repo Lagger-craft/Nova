@@ -12,13 +12,27 @@ const SHORTCUT_ID: &str = "nova-talk";
 /// Trigger in the XDG shortcuts spec format: `LOGO` is xkbcommon's name
 /// for the Super key, `z` the key from `xkbcommon-keysyms.h`.
 const TRIGGER: &str = "LOGO+z";
+/// The app id the portal files our shortcuts and permissions under: the
+/// installed desktop entry's name without `.desktop`. The portal appends the
+/// suffix and looks the entry up, refusing an id it cannot find (`Could not
+/// register app ID: App info not found for '<id>'`). Both places that install
+/// the launcher here ship `nova.desktop` (`packaging/linux/` and
+/// `platform::desktop_entry`), so the id is plain `nova` — the same shape the
+/// portal derives for a host app it detects from a systemd unit, and the
+/// reason it is not reverse-DNS. Changing it forks every user's shortcut.
+const APP_ID: &str = "nova";
+/// The installed desktop entry [`APP_ID`] has to resolve to.
+const APP_ID_ENTRY: &str = "nova.desktop";
 
 pub(super) fn listen(cap: Duration, mut on_event: impl FnMut(HotkeyEvent) + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("nova-hotkey".into())
         .spawn(move || {
             if let Err(err) = portal::run(cap, &mut on_event) {
-                eprintln!("nova: global-shortcuts portal unavailable ({err}); trying an X11 grab");
+                eprintln!(
+                    "nova: global-shortcuts portal unavailable: {err}; trying an X11 grab{}",
+                    x11_fallback_note()
+                );
                 if let Err(err) = x11::run(cap, &mut on_event) {
                     eprintln!("nova: push-to-talk hotkey unavailable: {err}");
                 }
@@ -29,9 +43,22 @@ pub(super) fn listen(cap: Duration, mut on_event: impl FnMut(HotkeyEvent) + Send
     }
 }
 
+/// An X11 grab only sees keys while an X11 window has focus, so on a Wayland
+/// session the fallback is worth nothing while Wayland-native windows are
+/// focused: say that instead of looking alive.
+fn x11_fallback_note() -> &'static str {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        " (an X11 grab only receives keys while an X11 window has focus)"
+    } else {
+        ""
+    }
+}
+
 /// `org.freedesktop.portal.GlobalShortcuts`: `Activated` is the press,
 /// `Deactivated` the release, and the timer enforces the recording cap.
 mod portal {
+    use std::collections::HashMap;
+    use std::fmt::Display;
     use std::time::{Duration, Instant};
 
     use ashpd::desktop::CreateSessionOptions;
@@ -39,46 +66,78 @@ mod portal {
     use futures_lite::{StreamExt, future};
     use gentle_core::hotkey::HotkeyEvent;
 
-    use super::{SHORTCUT_ID, TRIGGER};
-
-    /// The desktop entry id: the portal appends `.desktop` and looks up
-    /// that entry to know who binds, so this must be the installed entry's
-    /// name without the suffix (packaging installs the Nova entry).
-    const APP_ID: &str = "dev.nova.app";
+    use super::{APP_ID, APP_ID_ENTRY, SHORTCUT_ID, TRIGGER};
 
     pub(super) fn run(cap: Duration, on_event: &mut impl FnMut(HotkeyEvent)) -> Result<(), String> {
         future::block_on(events(cap, on_event))
     }
 
+    /// Associate this connection with [`APP_ID`], through a raw D-Bus proxy
+    /// because `ashpd::AppID` only accepts reverse-DNS ids while the portal's
+    /// own rule is wider (the id must name an installed desktop entry).
+    /// Without this, xdg-desktop-portal ≥ 1.21 answers every portal call from
+    /// a host app with `NotAllowed — An app id is required`.
+    async fn register(connection: &zbus::Connection) -> Result<(), String> {
+        // A sandboxed app already has an id, and the portal rejects a
+        // registration attempt from one.
+        if ashpd::is_sandboxed() {
+            return Ok(());
+        }
+        let registry = zbus::Proxy::new(
+            connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.host.portal.Registry",
+        )
+        .await
+        .map_err(register_error)?;
+        registry
+            .call_method(
+                "Register",
+                &(APP_ID, HashMap::<String, zbus::zvariant::Value>::new()),
+            )
+            .await
+            .map(|_| ())
+            .map_err(register_error)
+    }
+
+    /// The portal's own words plus the identity it needed: discarding this
+    /// error left only a vague `NotAllowed` in its place.
+    pub(super) fn register_error(err: impl Display) -> String {
+        format!(
+            "could not register app id \"{APP_ID}\" with the portal ({err}); it has to match an \
+             installed desktop entry, {APP_ID_ENTRY} (packaging/linux/{APP_ID_ENTRY}, installed \
+             to the applications directory of your data dir)"
+        )
+    }
+
+    pub(super) fn bind_error(err: impl Display) -> String {
+        format!("BindShortcuts for \"{SHORTCUT_ID}\" ({TRIGGER}) failed ({err})")
+    }
+
     async fn events(cap: Duration, on_event: &mut impl FnMut(HotkeyEvent)) -> Result<(), String> {
-        // xdg-desktop-portal ≥ 1.21 refuses CreateSession from a host
-        // (non-sandboxed) app with no app id: `NotAllowed — An app id is
-        // required`. Register ours on a dedicated connection: the
-        // process-wide shared one may already be associated (auto-detected
-        // with an empty id by other portal users), and the portal refuses
-        // to re-register it. Best effort — an older portal resolves the id
-        // from the process instead, and a sandboxed app is a no-op. A real
-        // failure still surfaces below as a portal-unavailable error.
+        // A dedicated connection instead of ashpd's process-wide one: another
+        // portal user in the process may already have associated that one
+        // with an empty app id, and the portal registers a connection only
+        // once, before its first portal call.
         let connection = zbus::Connection::session()
             .await
-            .map_err(|err| err.to_string())?;
-        if let Ok(app_id) = ashpd::AppID::try_from(APP_ID) {
-            let _ = ashpd::register_host_app_with_connection(connection.clone(), app_id).await;
-        }
+            .map_err(|err| format!("no session bus ({err})"))?;
+        register(&connection).await?;
         let portal = GlobalShortcuts::with_connection(connection)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| format!("org.freedesktop.portal.GlobalShortcuts is missing ({err})"))?;
         let session = portal
             .create_session(CreateSessionOptions::default())
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| format!("CreateSession as app id \"{APP_ID}\" ({err})"))?;
         let shortcut =
             NewShortcut::new(SHORTCUT_ID, "Nova push-to-talk").preferred_trigger(TRIGGER);
         let request = portal
             .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
             .await
-            .map_err(|err| err.to_string())?;
-        request.response().map_err(|err| err.to_string())?;
+            .map_err(bind_error)?;
+        request.response().map_err(bind_error)?;
         let mut activated = portal
             .receive_activated()
             .await
@@ -284,5 +343,48 @@ mod x11 {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{APP_ID, APP_ID_ENTRY, SHORTCUT_ID, TRIGGER, portal};
+
+    /// The portal appends `.desktop` to the id and looks that entry up, so the
+    /// pair has to stay in step — and in step with what both installers ship.
+    #[test]
+    fn the_app_id_is_the_installed_desktop_entry() {
+        assert_eq!(APP_ID, "nova");
+        assert_eq!(APP_ID_ENTRY, format!("{APP_ID}.desktop"));
+    }
+
+    /// The portal keys every stored shortcut by these two: changing them
+    /// silently forks the user's binding.
+    #[test]
+    fn the_shortcut_identity_is_stable() {
+        assert_eq!(SHORTCUT_ID, "nova-talk");
+        assert_eq!(TRIGGER, "LOGO+z");
+    }
+
+    /// A rejected registration must name the id and the entry the portal
+    /// wanted, instead of collapsing into the bare `NotAllowed` that the
+    /// portal answers afterwards for every call.
+    #[test]
+    fn a_rejected_registration_names_the_identity_it_needed() {
+        let message = portal::register_error("App info not found for 'nova'");
+        assert!(message.contains("\"nova\""), "{message}");
+        assert!(message.contains("nova.desktop"), "{message}");
+        assert!(
+            message.contains("App info not found for 'nova'"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_failed_bind_names_the_shortcut_and_its_trigger() {
+        let message = portal::bind_error("Portal request didn't succeed with no information");
+        assert!(message.contains("\"nova-talk\""), "{message}");
+        assert!(message.contains("LOGO+z"), "{message}");
+        assert!(message.contains("didn't succeed"), "{message}");
     }
 }

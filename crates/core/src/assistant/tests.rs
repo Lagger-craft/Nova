@@ -5,9 +5,12 @@
 //! `https://lite.duckduckgo.com/lite/?q=clima+en+santiago+de+chile` (and the
 //! captcha wall the same host answers a non-browser user agent with).
 
+use std::path::{Path, PathBuf};
+
 use serde_json::json;
 
 use super::duckduckgo::{self, SearchHit};
+use super::music::{self, IpcReply, LoadMode};
 use super::open_meteo::{self, MeteoError, Place};
 use super::*;
 
@@ -115,9 +118,9 @@ fn the_system_prompt_carries_the_clock_after_the_personality() {
 }
 
 #[test]
-fn the_tool_specs_offer_the_weather_and_the_search() {
+fn the_tool_specs_offer_the_weather_the_search_and_the_music() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 2);
+    assert_eq!(specs.len(), 6);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -168,10 +171,10 @@ fn the_weather_city_comes_from_its_variable_and_blank_means_unset() {
 fn an_unknown_tool_names_the_ones_that_exist() {
     let text = unknown_tool("current_time");
     assert!(text.contains("current_time"), "{text}");
-    assert!(
-        text.contains("get_weather") && text.contains("web_search"),
-        "{text}"
-    );
+    for name in tool_names() {
+        assert!(text.contains(name), "{text}");
+    }
+    assert!(text.contains(" y "), "{text}");
 }
 
 #[test]
@@ -384,4 +387,281 @@ fn the_search_text_says_why_it_has_nothing() {
     assert!(duckduckgo::missing_query().contains("query"));
     assert!(duckduckgo::http_failed(429).contains("429"));
     assert!(duckduckgo::unreachable("timed out").contains("timed out"));
+}
+
+// ---- music (S3/T4): every fixture below is a line mpv v0.42.0 really sent --
+//
+// Captured from one detached instance launched exactly as `player_argv` does:
+// `mpv --no-video --force-window=no --no-terminal --idle=no
+//  --input-ipc-server=/tmp/nova-t4/mpv-capture.sock ytdl://ytsearch1:lofi hip hop`
+// and then driven over its socket with `request_id` set, so each reply could
+// be matched to its request while mpv's events streamed in between.
+
+/// `{"command":["get_property","media-title"]}` while the search was playing.
+const MPV_TITLE_REPLY: &str = r#"{"data":"lofi hip hop radio 📚 beats to relax/study to 2026-12-13 20:06","request_id":1,"error":"success"}"#;
+/// The same title, as the model reads it.
+const MPV_TITLE: &str = "lofi hip hop radio 📚 beats to relax/study to 2026-12-13 20:06";
+/// `{"command":["get_property","pid"]}`: the instance answering.
+const MPV_PID_REPLY: &str = r#"{"data":764873,"request_id":2,"error":"success"}"#;
+/// `{"command":["get_property","path"]}`: a yt-dlp search resolves to the
+/// video it picked, so `path` is not the media string that was loaded.
+const MPV_PATH_REPLY: &str =
+    r#"{"data":"https://www.youtube.com/watch?v=rFZHOHl-L8A","request_id":1,"error":"success"}"#;
+/// `{"command":["loadfile","ytdl://ytsearch1:lofi hip hop radio","replace"]}`.
+const MPV_LOADFILE_REPLY: &str =
+    r#"{"data":{"playlist_entry_id":3},"request_id":6,"error":"success"}"#;
+/// `{"command":["stop"]}`: mpv accepted it and, with `--idle=no`, exited 0.
+const MPV_STOP_REPLY: &str = r#"{"data":null,"request_id":9,"error":"success"}"#;
+/// `{"command":["playlist-next"]}` with one entry in the playlist.
+const MPV_NEXT_FAILED_REPLY: &str = r#"{"request_id":8,"error":"error running command"}"#;
+/// `{"command":["get_property","nonexistent-property"]}`.
+const MPV_BAD_PROPERTY_REPLY: &str = r#"{"request_id":4,"error":"property not found"}"#;
+/// `{"command":["bogus-command"]}`.
+const MPV_BAD_COMMAND_REPLY: &str = r#"{"request_id":5,"error":"invalid parameter"}"#;
+/// One of the events mpv sends on the same socket, between replies.
+const MPV_EVENT: &str = r#"{"event":"end-file","reason":"redirect","playlist_entry_id":1,"playlist_insert_id":2,"playlist_insert_num_entries":1}"#;
+
+#[test]
+fn the_player_argv_is_one_detached_instance_on_a_socket() {
+    assert_eq!(
+        music::player_argv(
+            Path::new("/run/user/1000/nova-mpv.sock"),
+            &music::search_media("lofi hip hop"),
+        ),
+        [
+            "--no-video",
+            "--force-window=no",
+            "--no-terminal",
+            "--idle=no",
+            "--input-ipc-server=/run/user/1000/nova-mpv.sock",
+            "ytdl://ytsearch1:lofi hip hop",
+        ]
+    );
+}
+
+#[test]
+fn a_search_is_one_argv_element_and_never_shell_text() {
+    // Quotes, a ñ, shell metacharacters: all of it stays inside the single
+    // argument mpv receives, because no shell ever reads it.
+    let query = "lofi ñandú \"mix\" 'x' $(touch /tmp/pwned); ls | grep -v nada";
+    let media = music::search_media(query);
+    assert_eq!(media, format!("ytdl://ytsearch1:{query}"));
+    let argv = music::player_argv(Path::new("/tmp/nova-mpv.sock"), &media);
+    assert_eq!(argv.len(), 6);
+    assert_eq!(argv[5], media);
+    assert_eq!(argv[4], "--input-ipc-server=/tmp/nova-mpv.sock");
+}
+
+#[test]
+fn a_playlist_url_is_handed_to_mpv_as_it_is() {
+    assert_eq!(
+        music::playlist_media("  https://www.youtube.com/playlist?list=PL123&x=a b  "),
+        "https://www.youtube.com/playlist?list=PL123&x=a b"
+    );
+}
+
+#[test]
+fn the_socket_is_one_file_in_the_runtime_dir() {
+    assert_eq!(
+        music::socket_path(Path::new("/run/user/1000")),
+        PathBuf::from("/run/user/1000/nova-mpv.sock")
+    );
+}
+
+#[test]
+fn the_ipc_requests_are_one_json_line_with_their_request_id() {
+    assert_eq!(
+        music::loadfile_request(3, "ytdl://ytsearch1:lofi", LoadMode::Replace),
+        r#"{"command":["loadfile","ytdl://ytsearch1:lofi","replace"],"request_id":3}"#
+    );
+    assert_eq!(
+        music::loadfile_request(4, "ytdl://ytsearch1:lofi", LoadMode::Append),
+        r#"{"command":["loadfile","ytdl://ytsearch1:lofi","append"],"request_id":4}"#
+    );
+    assert_eq!(
+        music::stop_request(5),
+        r#"{"command":["stop"],"request_id":5}"#
+    );
+    assert_eq!(
+        music::next_request(6),
+        r#"{"command":["playlist-next"],"request_id":6}"#
+    );
+    assert_eq!(
+        music::title_request(7),
+        r#"{"command":["get_property","media-title"],"request_id":7}"#
+    );
+    assert_eq!(
+        music::path_request(8),
+        r#"{"command":["get_property","path"],"request_id":8}"#
+    );
+    // A newline or a quote in the media is JSON-escaped, never a second line.
+    let escaped = music::loadfile_request(
+        9,
+        &music::search_media("uno \"dos\"\ntres"),
+        LoadMode::Replace,
+    );
+    assert_eq!(escaped.lines().count(), 1);
+    assert!(escaped.contains(r#"\"dos\""#), "{escaped}");
+    assert!(escaped.contains(r#"\n"#), "{escaped}");
+}
+
+#[test]
+fn the_replies_are_read_exactly_as_mpv_sent_them() {
+    assert_eq!(
+        music::parse_reply(MPV_TITLE_REPLY, 1),
+        IpcReply::Ok(Some(json!(MPV_TITLE)))
+    );
+    assert_eq!(
+        music::reply_text(&music::parse_reply(MPV_TITLE_REPLY, 1)),
+        Some(MPV_TITLE.to_owned())
+    );
+    assert_eq!(
+        music::parse_reply(MPV_LOADFILE_REPLY, 6),
+        IpcReply::Ok(Some(json!({ "playlist_entry_id": 3 })))
+    );
+    // `stop` answers with `data: null`: a success that carries nothing.
+    assert_eq!(music::parse_reply(MPV_STOP_REPLY, 9), IpcReply::Ok(None));
+    assert_eq!(
+        music::parse_reply(MPV_PID_REPLY, 2),
+        IpcReply::Ok(Some(json!(764_873)))
+    );
+    assert_eq!(
+        music::reply_text(&music::parse_reply(MPV_PATH_REPLY, 1)),
+        Some("https://www.youtube.com/watch?v=rFZHOHl-L8A".to_owned())
+    );
+    // A number is not a title.
+    assert_eq!(
+        music::reply_text(&music::parse_reply(MPV_PID_REPLY, 2)),
+        None
+    );
+    // Failures keep mpv's own words, so the sentence can repeat them.
+    assert_eq!(
+        music::parse_reply(MPV_BAD_PROPERTY_REPLY, 4),
+        IpcReply::Failed("property not found".to_owned())
+    );
+    assert_eq!(
+        music::parse_reply(MPV_BAD_COMMAND_REPLY, 5),
+        IpcReply::Failed("invalid parameter".to_owned())
+    );
+    assert_eq!(
+        music::parse_reply(MPV_NEXT_FAILED_REPLY, 8),
+        IpcReply::Failed("error running command".to_owned())
+    );
+}
+
+#[test]
+fn events_and_other_requests_are_not_our_reply() {
+    assert_eq!(music::parse_reply(MPV_EVENT, 1), IpcReply::Ignored);
+    assert_eq!(music::parse_reply(MPV_TITLE_REPLY, 2), IpcReply::Ignored);
+    assert_eq!(music::parse_reply(MPV_TITLE_REPLY, 0), IpcReply::Ignored);
+    assert_eq!(music::parse_reply("", 1), IpcReply::Ignored);
+    assert_eq!(music::parse_reply("no es json", 1), IpcReply::Ignored);
+    assert_eq!(music::parse_reply("[]", 1), IpcReply::Ignored);
+    assert_eq!(music::reply_text(&IpcReply::Ignored), None);
+    assert_eq!(music::reply_text(&IpcReply::Ok(None)), None);
+    assert_eq!(
+        music::reply_text(&IpcReply::Ok(Some(json!("   ")))),
+        None,
+        "a blank title is no title"
+    );
+}
+
+#[test]
+fn only_a_resolved_title_is_worth_speaking() {
+    // Until a search resolves, mpv reports the search string as the title and
+    // the ytdl URL as the path (measured: 0.39s to 1.39s of a fresh spawn).
+    assert_eq!(
+        music::resolved_title(Some("ytsearch1:lofi hip hop".to_owned())),
+        None
+    );
+    assert_eq!(
+        music::resolved_title(Some("ytdl://ytsearch1:lofi hip hop".to_owned())),
+        None
+    );
+    assert_eq!(
+        music::resolved_title(Some(
+            "https://www.youtube.com/watch?v=rFZHOHl-L8A".to_owned()
+        )),
+        None
+    );
+    assert_eq!(
+        music::resolved_title(Some(MPV_TITLE.to_owned())),
+        Some(MPV_TITLE.to_owned())
+    );
+    assert_eq!(music::resolved_title(None), None);
+}
+
+#[test]
+fn the_playlist_url_comes_from_its_variable_and_blank_means_unset() {
+    assert_eq!(music::ENV_MUSIC_PLAYLIST, "NOVA_MUSIC_PLAYLIST");
+    assert_eq!(
+        music::resolve_playlist(|name| {
+            assert_eq!(name, "NOVA_MUSIC_PLAYLIST");
+            Some("  https://www.youtube.com/playlist?list=PL123  ".into())
+        }),
+        Some("https://www.youtube.com/playlist?list=PL123".into())
+    );
+    // Unset or blank: the tool says so instead of guessing a playlist.
+    assert_eq!(music::resolve_playlist(|_| None), None);
+    assert_eq!(music::resolve_playlist(|_| Some("   \t ".into())), None);
+}
+
+#[test]
+fn the_music_tools_need_the_player_and_the_downloader() {
+    assert!(music::player_available(
+        |name| (name == "mpv").then(|| PathBuf::from("/usr/bin/mpv"))
+    ));
+    assert!(music::downloader_available(
+        |name| (name == "yt-dlp").then(|| PathBuf::from("/home/quien/.local/bin/yt-dlp"))
+    ));
+    assert_eq!(music::PLAYER_PROGRAM, "mpv");
+    assert_eq!(music::DOWNLOADER_PROGRAM, "yt-dlp");
+    assert!(!music::player_available(|_| None));
+    assert!(!music::downloader_available(|_| None));
+}
+
+#[test]
+fn the_music_texts_say_what_happened() {
+    assert!(music::started(MPV_TITLE).contains(&format!("«{MPV_TITLE}»")));
+    assert!(music::started_unconfirmed("«lofi hip hop»").contains("«lofi hip hop»"));
+    assert_ne!(music::started("x"), music::started_unconfirmed("x"));
+    assert!(music::already_playing(Some(MPV_TITLE)).contains(&format!("«{MPV_TITLE}»")));
+    assert!(music::already_playing(None).contains("no la reinicié"));
+    assert!(music::stopped(Some(MPV_TITLE)).contains(&format!("«{MPV_TITLE}»")));
+    assert!(music::stopped(None).contains("detuve"));
+    assert!(music::advanced(Some("otra pista")).contains("«otra pista»"));
+    assert!(music::advanced(None).contains("siguiente"));
+    assert!(music::no_next().contains("cola"));
+    assert!(music::nothing_playing().contains("nada sonando"));
+    assert!(music::playlist_not_configured().contains("NOVA_MUSIC_PLAYLIST"));
+    assert!(music::player_missing().contains("mpv"));
+    assert!(music::downloader_missing().contains("yt-dlp"));
+    assert!(music::spawn_failed("permission denied").contains("permission denied"));
+    assert!(music::timeout().contains("mpv"));
+    assert!(music::missing_query().contains("query"));
+    assert!(music::failed("invalid parameter").contains("invalid parameter"));
+    // A blank title never becomes an empty pair of quotes.
+    assert!(!music::started("").contains("«»"));
+}
+
+#[test]
+fn the_music_tool_specs_are_one_query_and_three_without_arguments() {
+    let specs = music::tool_specs();
+    assert_eq!(specs.len(), 4);
+    let names: Vec<&str> = specs
+        .iter()
+        .map(|spec| spec["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, music::TOOL_NAMES);
+    assert_eq!(
+        specs[0]["function"]["parameters"]["required"],
+        json!(["query"])
+    );
+    for spec in &specs[1..] {
+        assert_eq!(spec["function"]["parameters"]["type"], "object");
+        assert!(
+            spec["function"]["parameters"].get("required").is_none(),
+            "{spec}"
+        );
+    }
 }

@@ -1,16 +1,18 @@
 //! Pure logic for the tools a voice round can call: the clock injected into
-//! the system prompt, the weather from Open-Meteo and web results from
-//! DuckDuckGo.
+//! the system prompt, the weather from Open-Meteo, web results from
+//! DuckDuckGo, and the music the assistant plays through mpv.
 //!
 //! This module is deterministic on purpose: no network, no clock, no
-//! filesystem. [`clock_note`] takes the instant and the local offset, and the
-//! parsers take the bytes a caller already fetched; the app crate owns the
-//! HTTP calls, the timeouts and the tool loop (see
-//! `crates/app/src/features/voice/turn.rs`).
+//! filesystem, no processes. [`clock_note`] takes the instant and the local
+//! offset, the parsers take the bytes a caller already fetched, and
+//! [`music`] builds the player's argv, its socket requests and its texts; the
+//! app crate owns the HTTP calls, the spawns, the timeouts and the tool loop
+//! (see `crates/app/src/features/voice/turn.rs`).
 
 use serde_json::{Value, json};
 
 pub mod duckduckgo;
+pub mod music;
 pub mod open_meteo;
 
 #[cfg(test)]
@@ -58,9 +60,11 @@ const CLOCK_RULE: &str =
     "Responde las preguntas sobre la fecha o la hora con este dato; no las inventes.";
 
 /// The `tools` array of a request, in the wire shape both dialects of
-/// `gentle_core::llm` serialize today, so the model knows what it can call.
+/// `gentle_core::llm` serialize today, so the model knows what it can call:
+/// the clock needs no tool, and the weather, the search and the four music
+/// tools are offered every round.
 pub fn tool_specs() -> Vec<Value> {
-    vec![
+    let mut specs = vec![
         json!({
             "type": "function",
             "function": {
@@ -89,13 +93,23 @@ pub fn tool_specs() -> Vec<Value> {
                 },
             }
         }),
-    ]
+    ];
+    specs.append(&mut music::tool_specs());
+    specs
 }
 
 /// The names [`tool_specs`] offers, for a caller that has to tell a known
 /// tool from a hallucinated one.
-pub fn tool_names() -> [&'static str; 2] {
-    [TOOL_GET_WEATHER, TOOL_WEB_SEARCH]
+pub fn tool_names() -> [&'static str; 6] {
+    let [play_music, play_playlist, music_stop, music_next] = music::TOOL_NAMES;
+    [
+        TOOL_GET_WEATHER,
+        TOOL_WEB_SEARCH,
+        play_music,
+        play_playlist,
+        music_stop,
+        music_next,
+    ]
 }
 
 /// The clock block of the system prompt: the local date, time and offset of
@@ -152,9 +166,16 @@ pub fn search_query(arguments: &Value) -> Option<String> {
 /// What the model gets back for a tool nobody offers.
 pub fn unknown_tool(name: &str) -> String {
     format!(
-        "Herramienta desconocida: «{name}». Solo existen {} y {}.",
-        TOOL_GET_WEATHER, TOOL_WEB_SEARCH
+        "Herramienta desconocida: «{name}». Las que existen son {}.",
+        listed_tools()
     )
+}
+
+/// [`tool_names`] as one Spanish enumeration: `a, b, c y d`.
+fn listed_tools() -> String {
+    let names = tool_names();
+    let (last, rest) = names.split_last().expect("the tools are never empty");
+    format!("{} y {last}", rest.join(", "))
 }
 
 /// Percent-encode one URL component (query value) as UTF-8, keeping the

@@ -2,15 +2,19 @@
 //! hotkey owns the recorder; one background thread per completed press runs
 //! transcribe → LLM → TTS, so neither the hotkey nor the GPUI thread blocks.
 //!
-//! The listener runs on its own thread, so one machine and one recorder
-//! live there and nothing else touches them.
+//! The same machine also takes `nova --talk`: a compositor bind (`Mod+Z {
+//! spawn "nova-desktop" "--talk"; }`) calls the app once per key press, so
+//! the recording becomes a toggle there — no release ever arrives. Both
+//! sources feed one queue and one thread owns the machine and the recorder,
+//! so they serialize: whichever asks first owns the recording, the other
+//! stops it, and a mid-round request is dropped exactly like a second press.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use gentle_core::hotkey::{HotkeyAction, PushToTalk};
+use gentle_core::hotkey::{HotkeyAction, HotkeyEvent, PushToTalk};
 use gentle_core::voice::{VoiceError, config_from_env};
 use gpui_kit::App;
 
@@ -143,8 +147,23 @@ pub fn last_transcript() -> Option<String> {
     LAST_TRANSCRIPT.lock().ok().and_then(|slot| slot.clone())
 }
 
-/// Register SUPER+Z. Voice off (`NOVA_VOICE=0`) or an invalid voice
-/// configuration means no global grab at all.
+/// Names the toggle-started recording whose cap timer is armed. A timer only
+/// fires while its own recording is the one running, so the stale timer of a
+/// toggle that already stopped can't cut a later recording short.
+static TOGGLE_CAP: AtomicU64 = AtomicU64::new(0);
+
+/// Everything both trigger sources share: the machine, the recorder it owns,
+/// and the recording cap the toggle path has to time itself.
+struct Voice {
+    machine: PushToTalk,
+    recorder: Option<stt::Recorder>,
+    cap: Duration,
+    events: async_channel::Sender<HotkeyEvent>,
+}
+
+/// Register SUPER+Z and take `nova --talk` toggles. Voice off
+/// (`NOVA_VOICE=0`) or an invalid voice configuration means no grab and no
+/// toggle at all.
 pub fn init(cx: &mut App) {
     waifu::ensure_bridge(cx);
     let config = match config_from_env() {
@@ -158,32 +177,116 @@ pub fn init(cx: &mut App) {
         return;
     }
     let cap = Duration::from_secs_f32(config.max_seconds.max(1.0));
-    let mut machine = PushToTalk::new();
-    let mut recorder: Option<stt::Recorder> = None;
-    crate::platform::hotkey::listen(cap, move |event| {
-        // Stay in Stopping until the whole round is over; presses arriving
+    // One queue, two sources: the hold path's listener thread and the toggles
+    // the instance socket forwards from `nova --talk`. The thread below owns
+    // the machine and the recorder, so the two never race for them.
+    let (events, inbox) = async_channel::unbounded::<HotkeyEvent>();
+    crate::platform::hotkey::listen(cap, {
+        let events = events.clone();
+        move |event| {
+            let _ = events.send_blocking(event);
+        }
+    });
+    if let Some(toggles) = crate::platform::instance::subscribe_talk() {
+        let events = events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("nova-voice-toggle".into())
+            .spawn(move || {
+                while toggles.recv_blocking().is_ok() {
+                    if events.send_blocking(HotkeyEvent::Toggled).is_err() {
+                        return;
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            eprintln!("nova: could not start the talk toggle thread: {err}");
+        }
+    }
+    let mut voice = Voice {
+        machine: PushToTalk::new(),
+        recorder: None,
+        cap,
+        events,
+    };
+    let spawned = std::thread::Builder::new()
+        .name("nova-voice".into())
+        .spawn(move || {
+            while let Ok(event) = inbox.recv_blocking() {
+                voice.dispatch(event);
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("nova: could not start the voice trigger thread: {err}");
+    }
+}
+
+impl Voice {
+    /// One event from either source. A press, a release, a cap timeout and a
+    /// toggle all pass through here, one at a time.
+    fn dispatch(&mut self, event: HotkeyEvent) {
+        // Stay in Stopping until the whole round is over; events arriving
         // during it are ignored rather than starting a second recorder.
         if !round_busy() {
-            machine.finished();
+            self.machine.finished();
         }
-        match machine.handle(event) {
+        match self.machine.handle(event) {
             HotkeyAction::Start => {
                 waifu::set_listening(true);
                 match stt::start_recording(&wav_path(), None) {
-                    Ok(started) => recorder = Some(started),
-                    Err(err) => eprintln!("nova: could not start recording: {err}"),
+                    Ok(started) => {
+                        self.recorder = Some(started);
+                        // A toggle holds no key for the platform layer to
+                        // time, so its cap comes from here (S1).
+                        if event == HotkeyEvent::Toggled {
+                            arm_cap(self.cap, self.events.clone());
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("nova: could not start recording: {err}");
+                        // S3: nothing is recording, so the machine returns to
+                        // idle and a later press can start again.
+                        self.machine.start_failed();
+                        waifu::set_listening(false);
+                    }
                 }
             }
             HotkeyAction::Stop => {
                 // A failed start leaves nothing to stop and no round to run.
-                if let Some(started) = recorder.take() {
+                if let Some(started) = self.recorder.take() {
                     finish(started);
                 }
+                // Its cap timer, if any, is now stale.
+                disarm_cap();
                 waifu::set_listening(false);
             }
             HotkeyAction::Ignore => {}
         }
-    });
+    }
+}
+
+/// The recording cap of a toggle-started recording (S1). The platform layer
+/// times a held key only, and a toggle has none, so the cap for the `--talk`
+/// path is armed here; it stops the recording and runs its round exactly like
+/// a release does.
+fn arm_cap(cap: Duration, events: async_channel::Sender<HotkeyEvent>) {
+    let generation = TOGGLE_CAP.fetch_add(1, Ordering::AcqRel) + 1;
+    let spawned = std::thread::Builder::new()
+        .name("nova-voice-cap".into())
+        .spawn(move || {
+            std::thread::sleep(cap);
+            // Only the recording this timer was armed for: a stop bumped the
+            // generation, and so did a later toggle's own timer.
+            if TOGGLE_CAP.load(Ordering::Acquire) == generation {
+                let _ = events.send_blocking(HotkeyEvent::Timeout);
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("nova: could not start the recording cap thread: {err}");
+    }
+}
+
+fn disarm_cap() {
+    TOGGLE_CAP.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Hand the recording to a dedicated round thread. The guard is dropped

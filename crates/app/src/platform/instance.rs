@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use gentle_core::workspace_commands::{Command as WorkspaceCommand, Reply as WorkspaceReply};
@@ -40,7 +41,7 @@ struct Record {
     pid: u32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Message {
     token: String,
     #[serde(default)]
@@ -51,6 +52,14 @@ struct Message {
     browser: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<WorkspaceCommand>,
+    /// `nova --talk`: toggle the running app's voice recording. Absent from
+    /// every other message, so their wire form is what it always was.
+    #[serde(default, skip_serializing_if = "is_false")]
+    talk: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What reaches the running app from a later launch or a command.
@@ -77,6 +86,30 @@ pub enum Role {
 /// Set in the environment of every agent this app starts, to this app's
 /// record (`instance.json`).
 pub const AGENT_ENV: &str = "GENTLE_SHELL_GPUI_INSTANCE";
+
+/// How many `nova --talk` calls wait for the voice wiring to come up: a
+/// bound, so a burst (or an app started with voice off) can't pile up.
+const TALK_BACKLOG: usize = 8;
+
+/// `nova --talk` toggles the socket thread hands to the voice wiring.
+type TalkChannel = (
+    async_channel::Sender<()>,
+    Mutex<Option<async_channel::Receiver<()>>>,
+);
+static TALKS: OnceLock<TalkChannel> = OnceLock::new();
+
+fn talks() -> &'static TalkChannel {
+    TALKS.get_or_init(|| {
+        let (tx, rx) = async_channel::bounded(TALK_BACKLOG);
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+/// The voice wiring takes the receiving end once, at startup: each `nova
+/// --talk` that reached this app is one toggle of the recording.
+pub fn subscribe_talk() -> Option<async_channel::Receiver<()>> {
+    talks().1.lock().ok()?.take()
+}
 
 /// This app's record: what its own launch claims, and what its agents get
 /// in [`AGENT_ENV`].
@@ -128,6 +161,13 @@ pub fn send(request: &OpenRequest) -> bool {
     running_record().is_some_and(|path| forward(&path, request))
 }
 
+/// `nova --talk`: ask the running app to toggle its voice recording. False
+/// when none answers, so the caller carries on as an ordinary launch — there
+/// is nothing to toggle.
+pub fn toggle() -> bool {
+    running_record().is_some_and(|path| toggle_at(&path))
+}
+
 /// The running app's address and token, or why they can't be read: a
 /// missing record is told apart from one nothing answers at, since it
 /// usually means the command looks in another data folder than the app.
@@ -158,16 +198,38 @@ fn forward(path: &Path, request: &OpenRequest) -> bool {
     let Some(record) = record(path) else {
         return false;
     };
+    deliver(
+        &record,
+        Message {
+            request: request.clone(),
+            ..Message::default()
+        },
+    )
+}
+
+fn toggle_at(path: &Path) -> bool {
+    let Some(record) = record(path) else {
+        return false;
+    };
+    deliver(
+        &record,
+        Message {
+            talk: true,
+            ..Message::default()
+        },
+    )
+}
+
+/// Write one message to the recorded app and wait for its "ok".
+fn deliver(record: &Record, message: Message) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], record.port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let message = Message {
-        token: record.token,
-        request: request.clone(),
-        browser: None,
-        workspace: None,
+        token: record.token.clone(),
+        ..message
     };
     let Ok(mut line) = serde_json::to_vec(&message) else {
         return false;
@@ -204,9 +266,8 @@ fn browser_at(
     let _ = stream.set_read_timeout(Some(timeout));
     let message = Message {
         token: record.token,
-        request: OpenRequest::default(),
         browser: Some(op.clone()),
-        workspace: None,
+        ..Message::default()
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -251,9 +312,8 @@ fn workspace_at(path: &Path, command: &WorkspaceCommand) -> Result<Option<Worksp
         .map_err(|e| e.to_string())?;
     let message = Message {
         token: record.token,
-        request: OpenRequest::default(),
-        browser: None,
         workspace: Some(command.clone()),
+        ..Message::default()
     };
     let mut line = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -341,6 +401,12 @@ fn listen(path: &Path) -> std::io::Result<async_channel::Receiver<Incoming>> {
                     continue;
                 }
                 let _ = stream.write_all(b"ok\n");
+                if message.talk {
+                    // A toggle has no window to open: the voice wiring takes
+                    // it from here, and a full backlog drops it.
+                    let _ = talks().0.try_send(());
+                    continue;
+                }
                 if tx.send_blocking(Incoming::Open(message.request)).is_err() {
                     return;
                 }
@@ -474,6 +540,30 @@ mod tests {
         // A record pointing at a dead listener means "become primary".
         std::fs::write(&path, r#"{"port":1,"token":"x","pid":1}"#).unwrap();
         assert!(!forward(&path, &request));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// `nova --talk` is one message the socket thread answers "ok" and hands
+    /// to the voice wiring as one toggle; no window is involved.
+    #[test]
+    fn a_talk_toggle_reaches_the_voice_wiring() {
+        let path = std::env::temp_dir()
+            .join(format!("gs-talk-test-{}", std::process::id()))
+            .join("instance.json");
+        let _primary = listen(&path).expect("primary listens");
+        let toggles = super::subscribe_talk().expect("the voice wiring subscribes once");
+        let asked = path.clone();
+        let caller = std::thread::spawn(move || super::toggle_at(&asked));
+        assert!(toggles.recv_blocking().is_ok(), "one toggle arrives");
+        assert!(caller.join().unwrap(), "the app acknowledged it");
+        assert!(
+            toggles.try_recv().is_err(),
+            "one call is one toggle, never two"
+        );
+
+        // A record pointing nowhere means no app to toggle.
+        std::fs::write(&path, r#"{"port":1,"token":"x","pid":1}"#).unwrap();
+        assert!(!super::toggle_at(&path));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

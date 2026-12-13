@@ -1,6 +1,7 @@
 //! Command line: `nova [FOLDER] [--cwd] [-p|--prompt TEXT]
-//! [--open-url URL] [--diagnostics]`.
+//! [--open-url URL] [--talk] [--diagnostics]`.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// `nova [FOLDER] [--cwd] [-p|--prompt TEXT]`
@@ -13,16 +14,26 @@ pub struct Cli {
     pub prompt: Option<String>,
     /// `--open-url URL`: show a page in the running app's browser.
     pub url: Option<String>,
+    /// `--talk`: toggle the running app's voice recording (the key a
+    /// compositor such as niri binds). Not a folder.
+    pub talk: bool,
 }
 
 pub fn parse_cli() -> Cli {
+    parse_args(std::env::args_os().skip(1))
+}
+
+/// [`parse_cli`] over the arguments after the program name: every option is
+/// read here, and the first argument that is none of them is the folder.
+fn parse_args(args: impl Iterator<Item = OsString>) -> Cli {
     let mut cli = Cli {
         folder: None,
         here: false,
         prompt: None,
         url: None,
+        talk: false,
     };
-    let mut args = std::env::args_os().skip(1);
+    let mut args = args;
     while let Some(arg) = args.next() {
         if arg == "-p" || arg == "--prompt" {
             cli.prompt = args.next().map(|p| p.to_string_lossy().into_owned());
@@ -34,6 +45,8 @@ pub fn parse_cli() -> Cli {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             );
+        } else if arg == "--talk" {
+            cli.talk = true;
         } else if arg == crate::shared::diagnostics::FLAG {
             // Read by `diagnostics::enabled`.
         } else if cli.folder.is_none() {
@@ -143,6 +156,32 @@ mod tests {
             None
         );
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// `--talk` is a flag of its own, never a folder to open, and it leaves
+    /// the other options as they were.
+    #[test]
+    fn talk_is_a_flag_not_a_folder() {
+        let cli = parse_args([OsString::from("--talk")].into_iter());
+        assert!(cli.talk);
+        assert_eq!(cli.folder, None);
+        assert_eq!(cli.prompt, None);
+        assert!(!cli.here);
+
+        // Mixed with the options a plain launch may carry.
+        let cli = parse_args(
+            ["--talk", "/tmp", "-p", "hola"]
+                .into_iter()
+                .map(OsString::from),
+        );
+        assert!(cli.talk);
+        assert_eq!(cli.folder, Some(PathBuf::from("/tmp")));
+        assert_eq!(cli.prompt.as_deref(), Some("hola"));
+
+        // Every other launch keeps its folder and no toggle.
+        let cli = parse_args(["/tmp"].into_iter().map(OsString::from));
+        assert!(!cli.talk);
+        assert_eq!(cli.folder, Some(PathBuf::from("/tmp")));
     }
 
     /// A terminal launch without a folder argument opens the terminal's

@@ -29,7 +29,8 @@ push-to-talk hotkey and the waifu overlay are in; the conversational round
   with the speech envelope of the synthesized audio.
 - **Push-to-talk (`SUPER+Z`)** — a global hotkey registered through the
   freedesktop GlobalShortcuts portal (Wayland) with an X11 grab fallback;
-  hold to record, release to transcribe.
+  hold to record, release to transcribe. Where the session has no portal
+  backend, a compositor bind can call `nova --talk` instead (see below).
 - **Local voice** — speech to text through `voxtype` (sherpa-onnx) and text to
   speech through Kokoro ONNX with espeak-ng phonemes; opt-out with
   `NOVA_VOICE=0`.
@@ -43,6 +44,25 @@ push-to-talk hotkey and the waifu overlay are in; the conversational round
   the same compaction the session uses, and prompt-cache-friendly: fixed
   system prompt first, append-only history) and are injected into the
   transcript of the Nova window.
+
+## The voice hotkey
+
+Hold `SUPER+Z` to record and release to transcribe, where the session delivers
+key releases: the GlobalShortcuts portal does, and so does the X11 key grab.
+Where neither does — niri has no portal backend — bind one key to
+`nova --talk`, which **toggles** instead: press once to start talking, press
+again to stop and send. The recording cap (`NOVA_VOICE_MAX_SECONDS`) still
+stops a forgotten recording on its own and runs the round all the same.
+
+```kdl
+// ~/.config/niri/config.kdl
+Mod+Z { spawn "nova-desktop" "--talk"; }
+```
+
+With no Nova running, `nova --talk` is an ordinary launch: there is nothing to
+toggle. Both triggers drive the same state machine, so only one recording runs
+at a time and a toggle that arrives while a round is transcribing or speaking
+is dropped, exactly like a second press.
 
 ## Runtime requirements
 
@@ -70,6 +90,7 @@ Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 
 ```bash
 cargo run -p nova -- [FOLDER]     # -p "!cmd" runs a shell command at startup
+cargo run -p nova -- --talk       # toggle the running app's voice recording
 cargo fmt
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test

@@ -72,6 +72,13 @@ fn main() {
         eprintln!("nova: --open-url expects an http(s) URL");
         std::process::exit(2);
     }
+    // `nova --talk` (niri: `Mod+Z { spawn "nova-desktop" "--talk"; }`) toggles
+    // the running app's recording and exits: once to start recording, once
+    // more to stop it and run the round. With no app running there is nothing
+    // to toggle, so this carries on as an ordinary launch.
+    if cli.talk && instance::toggle() {
+        return;
+    }
     // Only one app per user: a second launch hands its request over and exits.
     let request = instance::OpenRequest {
         folder: folder.clone(),

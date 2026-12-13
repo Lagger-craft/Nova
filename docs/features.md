@@ -8,7 +8,7 @@ Everything the Gentle Shell app does, screen by screen. The [README](../README.m
 | --- | --- |
 | [How it works](#how-it-works) | One Gentle Shell per tab, and the limits of an RPC host. |
 | [Your workspace](#your-workspace) | Workspaces and tiling, vertical tabs, `gsd` and the folder explorer, terminals, files, Git, the command palette, sessions, instances and notifications. |
-| [The conversation](#the-conversation) | Start screen, streaming answers and tool cards, the composer, attachments, session chips, changed files and sounds. |
+| [The conversation](#the-conversation) | Start screen, streaming answers and tool cards, the composer, attachments, session chips, changed files, sounds and the voice hotkey. |
 | [Generative UI](#generative-ui) | Diagrams, panels, run plans, change review, sequence diagrams, data models, state machines, timelines and HTML pages. |
 | [Agents and control](#agents-and-control) | Agents, profiles, permissions, review mode, where agents run, providers, and usage. |
 | [Build, test and preview](#build-test-and-preview) | Gentle Design, the in-app browser, devices, Maestro and architecture docs. |
@@ -320,6 +320,21 @@ A chip over the composer, with a Gentle Shell newer than 4.8.0: the files the ag
 ### Sounds — Gentle Shell's tones, when you want them
 
 App tabs follow Gentle Shell's `notifications.json` (the file `/gentle:customize` edits in the terminal; Configuration › Notifications). Off by default. When on, a finished turn, a question for you, or context ≥ 90% plays Gentle Shell's tones (macOS `afplay`, Windows PowerShell `SoundPlayer`, Linux `paplay` / `pw-play` / `aplay` when installed, otherwise silent) and bounces the Dock or flashes the taskbar while the app is in the background.
+
+<p align="right"><a href="#top">Back to top ↑</a></p>
+
+---
+
+### Voice (SUPER+Z) — Hold to talk, or toggle from your compositor
+
+Hold `SUPER+Z` to record and release to transcribe, through the freedesktop `GlobalShortcuts` portal with an X11 key grab where the portal is missing. A session with neither — niri has no portal backend — binds one key to `nova --talk` instead: each call toggles the recording, so press once to start talking and once more to stop and send, and the recording cap (`NOVA_VOICE_MAX_SECONDS`) stops a forgotten one on its own and runs the round all the same.
+
+```kdl
+// ~/.config/niri/config.kdl
+Mod+Z { spawn "nova-desktop" "--talk"; }
+```
+
+With no app running, `nova --talk` is an ordinary launch: there is nothing to toggle. Both triggers drive the same state machine, so only one recording runs at a time, and a toggle that arrives while a round is still transcribing or speaking is dropped, exactly like a second press.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>
 

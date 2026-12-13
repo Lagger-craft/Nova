@@ -83,6 +83,24 @@ pub fn overlay_bounds(primary: (i32, i32, i32, i32), overlay: (f32, f32)) -> (f3
     (x as f32, y as f32, overlay.0, overlay.1)
 }
 
+/// Which of `displays` is the primary output a RandR probe found, given each
+/// display's `(x, y, width, height)` in layout pixels in the platform's own
+/// enumeration order (S7/T5: the layer surface must name its output).
+///
+/// Only the origin is compared: XWayland reports a rotated output's size the
+/// way the layout shows it (`1080x1920`) while the same output's Wayland mode
+/// reports the unrotated one (`1920x1080`), so the sizes disagree where the
+/// origin is shared. `None` means no display sits on that origin, and the
+/// caller lets the compositor choose the output instead.
+pub fn primary_display_index(
+    primary: (i32, i32, i32, i32),
+    displays: &[(i32, i32, i32, i32)],
+) -> Option<usize> {
+    displays
+        .iter()
+        .position(|&(x, y, _, _)| (x, y) == (primary.0, primary.1))
+}
+
 /// Default time between mouth toggles while speaking.
 pub const DEFAULT_MOUTH_INTERVAL_MS: u64 = 120;
 
@@ -335,6 +353,42 @@ mod tests {
         assert!(!mouth_open_at(&levels, 40, 40, 0.5));
         assert!(mouth_open_at(&levels, 40, 80, 0.5));
         assert!(!mouth_open_at(&levels, 40, 120, 0.02));
+    }
+
+    #[test]
+    fn the_primary_output_is_the_display_at_its_origin() {
+        let displays = [
+            (0, 0, 1080, 1920),
+            (1080, 370, 2560, 1080),
+            (3640, 370, 1920, 1080),
+        ];
+        // The platform enumerates displays in its own (unordered) order, so
+        // the primary is found by value, never by position.
+        assert_eq!(
+            primary_display_index((1080, 370, 2560, 1080), &displays),
+            Some(1)
+        );
+        assert_eq!(
+            primary_display_index((3640, 370, 1920, 1080), &displays),
+            Some(2)
+        );
+        // A rotated output: RandR reports the rotated size, the Wayland mode
+        // the unrotated one, so only the origin can match.
+        assert_eq!(
+            primary_display_index((0, 0, 1080, 1920), &displays),
+            Some(0)
+        );
+        assert_eq!(
+            primary_display_index((0, 0, 1920, 1080), &displays),
+            Some(0)
+        );
+        // An origin no display sits on means the probe knows nothing usable;
+        // the caller then lets the compositor choose the output.
+        assert_eq!(
+            primary_display_index((5000, 5000, 1920, 1080), &displays),
+            None
+        );
+        assert_eq!(primary_display_index((0, 0, 1920, 1080), &[]), None);
     }
 
     #[test]

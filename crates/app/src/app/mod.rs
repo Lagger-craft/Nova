@@ -149,8 +149,10 @@ pub fn run(
         crate::shared::vim_keys::init(cx);
         crate::shared::command_key::init(cx);
         crate::features::backend::init(cx);
-        // The waifu overlay (T6) is a click-through window next to the
-        // main one; push-to-talk publishes its listening state to it.
+        // The waifu overlay (T6) is a click-through, desktop-level surface
+        // beside the main one; push-to-talk publishes its listening state to
+        // it. Whether it is a layer surface or a floating window, it stays in
+        // `cx.windows()`, so a closing main window still ends the session.
         crate::features::waifu::init(cx);
         // SUPER+Z push-to-talk (T5): registers the system-wide hotkey on
         // its own thread; a no-op when voice is off.
@@ -169,8 +171,9 @@ pub fn run(
         cx.observe_global::<language::InterfaceLanguage>(set_menus)
             .detach();
         cx.on_window_closed(|cx, _| {
-            // The overlay is a companion window, not a second app: the
-            // main window closing still ends the session.
+            // The overlay is a companion surface, not a second app: the main
+            // window closing still ends the session. The layer surface is a
+            // regular GPUI window too, so this list is never empty here.
             if cx.windows().iter().all(crate::features::waifu::is_overlay) {
                 cx.quit();
             }

@@ -1,18 +1,26 @@
-//! The waifu overlay (S3/T6): one small, frameless, click-through window
+//! The waifu overlay (S3/T6): one small, frameless, click-through surface
 //! showing the four idle/talk/blink frames from `<data dir>/waifu/`.
 //!
+//! On a Wayland compositor it is a wlr-layer-shell surface on the `overlay`
+//! layer (S7/T5), which the compositor draws on every workspace of its output,
+//! so the companion stays on the desktop instead of in one workspace. Every
+//! other session gets the floating, click-through toplevel it had before.
+//!
 //! Animation and state transitions come from `gentle_core::waifu`; this
-//! module only owns the window, the images and the bridge from the hotkey
+//! module only owns the surface, the images and the bridge from the hotkey
 //! thread into GPUI. T7 can publish speech through [`set_speaking`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use gentle_core::display_server::DisplayServer;
 use gentle_core::waifu::{
     BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, SpeechEnvelope, WaifuEvent, WaifuState,
     frame as pick_frame, mouth_open, mouth_open_from_envelope, overlay_bounds,
+    primary_display_index,
 };
+use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
 
 use crate::shared::ui;
@@ -20,6 +28,9 @@ use crate::shared::ui;
 const WIDTH: f32 = 260.;
 /// 260 × 1364/934 ≈ 380, the art's portrait ratio.
 const HEIGHT: f32 = 380.;
+/// The layer-shell namespace, so niri layer-rules can target this surface
+/// without touching any other (S7/T4).
+const LAYER_NAMESPACE: &str = "nova-waifu";
 const BLINK_PERIOD_MS: u64 = 4_200;
 const BLINK_FIRST_MS: u64 = 3_000;
 const BLINK_DURATION_MS: u64 = 120;
@@ -119,10 +130,96 @@ fn apply(event: WaifuEvent, cx: &mut App) {
     }
 }
 
-/// Open the one overlay window. Starting without art is fine: every frame
+/// Open the one overlay surface. Starting without art is fine: every frame
 /// falls back to a plain coloured shape.
 pub fn init(cx: &mut App) {
     ensure_bridge(cx);
+    let (handle, view) = match open_layer_surface(cx) {
+        Some(opened) => opened,
+        None => open_floating_window(cx),
+    };
+    // An empty input region makes every click pass through to the surface
+    // below; the overlay never takes focus from the conversation. A layer
+    // surface keeps receiving frames with an empty region, so this is the
+    // click-through half on both paths.
+    let _ = handle.update(cx, |_, window, _| window.set_input_region(Some(&[])));
+    cx.global_mut::<Overlay>().view = Some(view.downgrade());
+    let _ = WINDOW.set(handle);
+}
+
+/// The desktop-level overlay (S7): a wlr-layer-shell surface on the `overlay`
+/// layer, anchored to the top-left corner of the primary output, which the
+/// compositor draws on every workspace of that output — so the companion
+/// follows the user across workspace switches by construction instead of
+/// living in one workspace like a toplevel.
+///
+/// `None` when this session cannot have one: the window is not a Wayland
+/// client (the app's default X11/XWayland mode, macOS, Windows) or the
+/// compositor lacks wlr-layer-shell. The caller then keeps the floating
+/// companion window, so voice never depends on the protocol.
+fn open_layer_surface(cx: &mut App) -> Option<(AnyWindowHandle, Entity<WaifuView>)> {
+    // The surface only exists where the window itself is a Wayland client.
+    // Nova runs GPUI on XWayland by default so the in-app browser can embed,
+    // and there `WindowKind::LayerShell` silently becomes a plain X11 window
+    // (verified live: the surface showed up in `niri msg windows` instead of
+    // `niri msg layers`), so the server is checked before trying, not after.
+    let server = window_display_server();
+    if server != Some(DisplayServer::Wayland) {
+        let reason = match server {
+            Some(DisplayServer::X11) => {
+                "X11: set GENTLE_SHELL_GPUI_WAYLAND=1 for the desktop overlay"
+            }
+            _ => "no display server",
+        };
+        eprintln!(
+            "nova: waifu layer-shell unavailable ({reason}); using the floating companion window"
+        );
+        return None;
+    }
+    let options = WindowOptions {
+        // A layer surface is placed by `anchor` and `margin`; only the size
+        // in these bounds reaches the compositor.
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(WIDTH), px(HEIGHT)),
+        ))),
+        window_background: WindowBackgroundAppearance::Transparent,
+        titlebar: None,
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: LAYER_NAMESPACE.into(),
+            layer: Layer::Overlay,
+            // TOP-LEFT corner of the output, with no gap (S5(b)/L6), fixed.
+            anchor: Anchor::TOP | Anchor::LEFT,
+            margin: Some((px(0.), px(0.), px(0.), px(0.))),
+            // The surface never takes keyboard focus.
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        }),
+        display_id: primary_display_id(cx),
+        focus: false,
+        show: true,
+        app_id: Some("dev.nova.app.waifu".into()),
+        ..Default::default()
+    };
+    match gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WaifuView::new())) {
+        Ok(opened) => Some(opened),
+        Err(err) => {
+            // Loud on purpose: this session lost a desktop-level overlay, not
+            // just some window. Nothing is retried; the fallback below keeps
+            // the companion visible and voice working.
+            eprintln!(
+                "nova: waifu layer-shell unavailable ({err}); using the floating companion window"
+            );
+            None
+        }
+    }
+}
+
+/// Today's companion window (T6/T3): one small, frameless, click-through
+/// toplevel pinned to the primary output's top-left corner. It is the
+/// fallback for sessions without layer-shell, and the only presentation on
+/// X11, macOS and Windows.
+fn open_floating_window(cx: &mut App) -> (AnyWindowHandle, Entity<WaifuView>) {
     let screen = cx
         .primary_display()
         .map(|display| display.bounds())
@@ -153,13 +250,53 @@ pub fn init(cx: &mut App) {
         app_id: Some("dev.nova.app.waifu".into()),
         ..Default::default()
     };
-    let (handle, view) = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WaifuView::new()))
-        .expect("failed to open the waifu overlay");
-    // An empty input region makes every click pass through to the window
-    // below; the overlay never takes focus from the conversation.
-    let _ = handle.update(cx, |_, window, _| window.set_input_region(Some(&[])));
-    cx.global_mut::<Overlay>().view = Some(view.downgrade());
-    let _ = WINDOW.set(handle);
+    gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WaifuView::new()))
+        .expect("failed to open the waifu overlay")
+}
+
+/// The display server GPUI's window is on, the same choice the app makes in
+/// `platform::display` (Linux; nowhere else).
+fn window_display_server() -> Option<DisplayServer> {
+    #[cfg(target_os = "linux")]
+    {
+        Some(crate::platform::display::window())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The primary physical output as GPUI names it, so the layer surface can ask
+/// for that output (`WindowOptions::display_id`).
+fn primary_display_id(cx: &App) -> Option<DisplayId> {
+    #[cfg(target_os = "linux")]
+    {
+        // Reuse the T3 probe: it is the only source of "which output is the
+        // primary one" this session offers (GPUI reports no primary display
+        // on Wayland). Its rect then names the GPUI display by origin.
+        let primary = primary_output_rect()?;
+        let displays = cx.displays();
+        let rects: Vec<(i32, i32, i32, i32)> = displays
+            .iter()
+            .map(|display| {
+                let bounds = display.bounds();
+                (
+                    f32::from(bounds.origin.x).round() as i32,
+                    f32::from(bounds.origin.y).round() as i32,
+                    f32::from(bounds.size.width).round() as i32,
+                    f32::from(bounds.size.height).round() as i32,
+                )
+            })
+            .collect();
+        let index = primary_display_index(primary, &rects)?;
+        Some(displays[index].id())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        None
+    }
 }
 
 /// The primary physical output's rect `(x, y, width, height)` in X screen

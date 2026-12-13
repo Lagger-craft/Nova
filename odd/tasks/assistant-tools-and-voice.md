@@ -1,0 +1,55 @@
+# Assistant tools and better voice
+
+The SUPER+Z assistant (see odd/tasks/voice-talk-toggle.md) answers only from the model's
+memory. The user wants it usable around the house: know the time, the weather and things
+happening now, and to stop sounding robotic.
+
+## Specs
+
+S1 — User verbatim: "faltaria es que pueda usar internet para buscar informacion y pueda
+acceder al reloj y clima, cosas basicas del sistema para poder preguntarle al rededor de
+eso." The voice round must support tool calls, executed locally, with answers spoken:
+(a) clock/date is injected into the system prompt every round (system local time + zone,
+no tool needed); (b) `get_weather` via Open-Meteo (NO API key), fixed city chosen by the
+user (geocoded once via Open-Meteo's geocoding host, cached lat/lon in config), fallback to
+IP-less "no location configured" notice; (c) `web_search` via DuckDuckGo (no key), top
+titles+snippets returned to the model. The round loops tool_calls→results→model until a text
+reply or a bounded number of iterations (≤4), keeping the existing voice.notice.* errors.
+
+S2 — User verbatim: "evenlabs es gratis para el uso que le vamos a dar. Si no lo hacemos de
+manera local con XTTS y que se encargue la grafica de darle voz no la cpu, si no se pone muy
+lento el ordenador." Reply speech gains a remote TTS provider: ElevenLabs (flash v2.1 or
+turbo, Spanish-stable female voice) used when `ELEVENLABS_API_KEY` is set (read via the same
+api.env→wrapper path as OPENCODE_API_KEY), falling back to Kokoro when unset or when the
+HTTP call fails (loud log, speech never dies silently). Latency budget: the elevenlabs call
+replaces local synthesis; the rest of the chain is unchanged. XTTS-v2 on GPU stays a future
+alternative, NOT this unit.
+
+## Tasks
+
+T1 — Clock injection + `get_weather` + `web_search` tools with the bounded tool loop across
+`crates/core` (new pure modules: open-meteo URL builders + JSON→text parsers, duckduckgo
+result parser) and the round in `crates/app/src/features/voice/turn.rs` (+ provider tool
+schemas through the existing llm.rs ToolCall seam, which already exists and is tested).
+Unit tests for every parser pure-logic; live curl evidence for both APIs. Route: writer,
+Risk: item 2 (new outbound network calls from the assistant) + item 6 (tool-loop behaviour
+without a live model in CI). Commit: 1.
+
+T2 — ElevenLabs TTS provider behind the existing speak path (crates/app/src/features/voice:
+player/kokoro callers; core env resolution like the kokoro dir), key from environment, voice
++ model ids configurable via NOVA_* env with sane defaults, Kokoro fallback. Unit tests for
+request construction; live evidence needs the user's key (parent coordinates). Route:
+writer, Risk: item 6. Commit: 1.
+
+T3 — Rebuild, install, user live test (weather question, "qué hora es", "buscá X", voice
+quality). Route: parent. Commit: —
+
+## Log
+
+L1 — Original request verbatim (2026-12-13): the S1 quote. Context: voice toggle feature
+just landed (odd/tasks/voice-talk-toggle.md, commits c0436f74..f84eaaf1), Kokoro ef_dora
+(GPU voxtype, mimo-v2.6-flash answers via x-opencode-session fix).
+L2 — User decisions (assistant questions): TTS → ElevenLabs acceptable as free tier ("gratis
+para el uso que le vamos a dar"), XTTS-local-GPU is the stated alternative if CPU is the
+concern — never XTTS on CPU; weather → "Ciudad fija" (city value still pending from user);
+search → "DDG sin key".

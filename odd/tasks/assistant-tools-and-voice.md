@@ -27,6 +27,10 @@ alternative, NOT this unit.
 
 ## Tasks
 
+T2b — Parent decision on the writer's flagged nuance: keep `eleven_multilingual_v2` as the
+default (live-proven Spanish quality; flash/turbo selectable via NOVA_ELV_MODEL without code).
+Done in 62fc7f21.
+
 T1 — Clock injection + `get_weather` + `web_search` tools with the bounded tool loop across
 `crates/core` (new pure modules: open-meteo URL builders + JSON→text parsers, duckduckgo
 result parser) and the round in `crates/app/src/features/voice/turn.rs` (+ provider tool
@@ -56,3 +60,9 @@ search → "DDG sin key".
 L3 — User: "la ciudad tiene que ser Santiago de Chile. Sobre la cuenta ahora la creo" →
 NOVA_WEATHER_CITY="Santiago, Chile" appended to ~/.config/nova/api.env by the parent
 (600, key lines untouched); ElevenLabs key pending from the user.
+L4 — T2 committed (61d12c3c core + 62fc7f21 app/docs; parent spot-check 8/8 unit):
+ElevenLabs speaks replies when ELEVENLABS_API_KEY is set; pcm_22050 locked (44100=403 Pro,
+probed live); envelope built from EL samples (23ms frames) so the mouth lip-syncs; fallback
+to Kokoro loud on any failure; key never logged (echo-proof test). Writer disclosed one
+unrelated stt flake (did not reproduce in three later full runs). Audible playback = T3 with
+the user.

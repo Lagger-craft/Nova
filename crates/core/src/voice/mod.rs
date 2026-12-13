@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+pub mod elevenlabs;
+
 pub const MAX_PHONEME_LENGTH: usize = 510;
 pub const SAMPLE_RATE: u32 = 24000;
 pub const DEFAULT_MAX_SECONDS: f32 = 12.0;

@@ -128,3 +128,12 @@ hold path cannot see it in this session — tap/tap toggle IS the niri UX. The X
 still hardened (pure 100 ms seam, timestamp-agnostic, 6 tests) for sessions where it does
 carry the hold. Live injected holds proved untestable in isolation (grab needs focus);
 round-trip belongs to T2 with the user.
+L10 — T5 (committed) live findings: layer-shell works and the waifu persists across
+workspaces (niri layers entry byte-identical through a real workspace change; character
+kept rendering incl. blink frames; clicks pass through; close-main-window still quits the
+app). BUT Nova's default window backend is X11/XWayland (platform/display.rs prefers X11
+so WebKitGTK browser children embed), where layer-shell silently degrades — so the desktop
+overlay materializes only under `GENTLE_SHELL_GPUI_WAYLAND=1` (existing supported switch),
+with a loud fallback log naming it in default mode. Open human decision: default Wayland
+(desktop waifu everywhere; in-app browser's X11 embedding trades away) vs default X11 vs
+opt-in via the nova-desktop wrapper.

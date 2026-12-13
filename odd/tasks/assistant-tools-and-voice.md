@@ -83,6 +83,14 @@ probed live); envelope built from EL samples (23ms frames) so the mouth lip-sync
 to Kokoro loud on any failure; key never logged (echo-proof test). Writer disclosed one
 unrelated stt flake (did not reproduce in three later full runs). Audible playback = T3 with
 the user.
+L6 — T4 committed (9b7b0b4b core music + bddfa1e7 app tools; writer's live sequence with
+real mpv IPC captures; parent spot re-used the report's 34 assistant + 29 turn results).
+Parent then live-proved the REAL playlist path with the user's URL (NOVA_MUSIC_PLAYLIST set
+in api.env to https://youtu.be/6JpUu7ttpdI — a single 2:32 video the user calls their main
+playlist): exact argv → socket → media-title "ella no me da problemas | Paris Boy -
+Problemas(Letra/Lyrics)", clean stop. Known: playerctl sees nothing (mpv-mpris not
+installed — installable later for desktop media keys); a single-entry playlist answers
+honest "no hay otra pista" to next.
 L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by the parent:
 yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
 (node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already

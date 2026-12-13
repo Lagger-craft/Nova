@@ -34,19 +34,37 @@ push-to-talk hotkey and the waifu overlay are in; the conversational round
   speech through Kokoro ONNX with espeak-ng phonemes; opt-out with
   `NOVA_VOICE=0`.
 - **Multi-provider LLM** — a strict TOML config
-  (`~/.config/nova/config.toml`) mirroring the original Ana layout
-  (`default_provider`, `[providers.NAME]`, `api_style` chat/anthropic, keys
-  only from environment variables), streamed with SSE.
-- **Shared conversation** — voice turns share the session history and are
-  injected into the transcript of the Nova window.
+  (`~/.config/nova/config.toml`, honoring `XDG_CONFIG_HOME`) mirroring the
+  original Ana layout (`default_provider`, `[providers.NAME]`, `api_style`
+  chat/anthropic, keys only from environment variables), streamed with SSE.
+  The assistant's personality is a configurable `system_prompt` in the same
+  TOML (a minimal Spanish placeholder, meant to be developed further).
+- **Shared conversation** — voice turns share the session history (built with
+  the same compaction the session uses, and prompt-cache-friendly: fixed
+  system prompt first, append-only history) and are injected into the
+  transcript of the Nova window.
 
 ## Runtime requirements
 
-- A Rust toolchain (edition 2024) and the usual GPUI/Linux system libraries
-  (wayland, xkbcommon, WebKitGTK 4.1, fontconfig, Vulkan).
-- `espeak-ng` for Kokoro phonemes; `voxtype` (sherpa-onnx) for transcription.
-- Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
-  (the bundle's license forbids redistributing the original files).
+To build: a Rust toolchain (edition 2024) and the usual GPUI/Linux system
+libraries (wayland, xkbcommon, WebKitGTK 4.1, fontconfig, Vulkan).
+
+The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
+
+| Program | Used for | Note |
+| --- | --- | --- |
+| `pw-record` or `arecord` | microphone capture (16 kHz mono WAV) | PipeWire preferred, ALSA fallback |
+| `pactl` | detect the default microphone | absent: `NOVA_MIC_DEVICE` is required |
+| `voxtype` | speech to text (sherpa-onnx) | AUR: `voxtype` |
+| `paplay` / `aplay` | audio playback | PipeWire / ALSA fallback |
+| `espeak-ng` | phonemes for Kokoro (library + data) | `NOVA_ESPEAK_LIBRARY` / `NOVA_ESPEAK_DATA` override the paths |
+
+It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
+(`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
+`NOVA_VOICE=0` to run without any of the programs above.
+
+Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
+(the bundle's license forbids redistributing the original files).
 
 ## Building and running
 

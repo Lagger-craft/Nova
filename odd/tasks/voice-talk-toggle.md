@@ -178,6 +178,15 @@ DISCLOSED SIDE EFFECT: the quit-path probe sent close requests to ALL dev.gentle
 windows including the user's Gentle Shell (it did not close; writer acknowledged the missing
 pid filter). Pending: final release build → parent live spot-check (dodge+toggle) → user
 test (T2) → close feature.
+L15 — User report verbatim: "Al hablar en la interfaz me dice error 400 de que hubo un
+problema entre el mensaje y el proveedor de opencode." Diagnosis by parent with LIVE curl
+against the provider (key never printed): POST /chat/completions WITHOUT
+`x-opencode-session` → 400 {"type":"error","error":{"type":"MissingSessionID",...}};
+WITH the header → 200 and mimo answered. Pi adds the header for agent tabs
+(pi-ai opencode-headers.js, from options.sessionId) but Nova's direct llm.rs path sends
+none, and RawProvider has no way to set headers (deny_unknown_fields). Fix unit T7:
+optional `headers = { "Name" = "value" }` map per provider in gentle_core::llm config +
+attach on the request; parent then sets it in ~/.config/nova/config.toml.
 L14 — Parent live spot-check (final release binary): DEFAULT launch shows nova-waifu as
 Overlay layer with NO env var; full toggle chain works end-to-end (`nova --talk` x2 →
 instance socket → record → voxtype → `voice round notice no_speech` for silence — exactly

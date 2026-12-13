@@ -120,7 +120,7 @@ fn the_system_prompt_carries_the_clock_after_the_personality() {
 #[test]
 fn the_tool_specs_offer_the_weather_the_search_and_the_music() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 6);
+    assert_eq!(specs.len(), 7);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -645,9 +645,9 @@ fn the_music_texts_say_what_happened() {
 }
 
 #[test]
-fn the_music_tool_specs_are_one_query_and_three_without_arguments() {
+fn the_music_tool_specs_are_one_query_three_without_arguments_and_the_volume() {
     let specs = music::tool_specs();
-    assert_eq!(specs.len(), 4);
+    assert_eq!(specs.len(), 5);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -657,11 +657,264 @@ fn the_music_tool_specs_are_one_query_and_three_without_arguments() {
         specs[0]["function"]["parameters"]["required"],
         json!(["query"])
     );
-    for spec in &specs[1..] {
+    for spec in &specs[1..4] {
         assert_eq!(spec["function"]["parameters"]["type"], "object");
         assert!(
             spec["function"]["parameters"].get("required").is_none(),
             "{spec}"
         );
     }
+    // One volume tool for every volume action, so the model's choice surface
+    // stays as small as the other music tools'.
+    let volume = &specs[4]["function"];
+    assert_eq!(volume["name"], music::TOOL_MUSIC_VOLUME);
+    assert_eq!(volume["parameters"]["required"], json!(["action"]));
+    assert_eq!(
+        volume["parameters"]["properties"]["action"]["enum"],
+        json!(["up", "down", "set", "mute", "unmute", "status"])
+    );
+    assert_eq!(
+        volume["parameters"]["properties"]["level"]["type"],
+        "number"
+    );
+}
+
+// ---- music volume (S4/T5): every fixture is a line mpv v0.42.0 really sent --
+//
+// Captured from one detached instance launched exactly as `player_argv` does:
+// `mpv --no-video --force-window=no --no-terminal --idle=no
+//  --input-ipc-server=/tmp/nova-vol/mpv-capture.sock ytdl://ytsearch1:lofi`,
+// driven over its socket with `request_id` set (events skipped).
+
+/// `{"command":["get_property","volume"]}` while the search was playing.
+const MPV_VOLUME_REPLY: &str = r#"{"data":100.000000,"request_id":1,"error":"success"}"#;
+/// The same property read back after `set_property volume 60`.
+const MPV_VOLUME_60_REPLY: &str = r#"{"data":60.000000,"request_id":4,"error":"success"}"#;
+/// `{"command":["set_property","volume",60]}`: accepted, and it carries no
+/// `data` at all, exactly like `set_property mute`.
+const MPV_SET_VOLUME_REPLY: &str = r#"{"request_id":3,"error":"success"}"#;
+/// `{"command":["set_property","volume",150]}`: mpv refuses instead of
+/// clamping (measured), which is why the builder clamps before sending.
+const MPV_VOLUME_OVER_REPLY: &str =
+    r#"{"request_id":7,"error":"unsupported format for accessing property"}"#;
+/// `{"command":["get_property","mute"]}` before and after `set_property mute true`.
+const MPV_MUTE_FALSE_REPLY: &str = r#"{"data":false,"request_id":13,"error":"success"}"#;
+const MPV_MUTE_TRUE_REPLY: &str = r#"{"data":true,"request_id":15,"error":"success"}"#;
+
+#[test]
+fn the_volume_requests_are_one_json_line_with_their_request_id() {
+    assert_eq!(
+        music::volume_request(1, 60.0),
+        r#"{"command":["set_property","volume",60],"request_id":1}"#
+    );
+    // A percent that is not whole is sent as it is.
+    assert_eq!(
+        music::volume_request(2, 50.5),
+        r#"{"command":["set_property","volume",50.5],"request_id":2}"#
+    );
+    // mpv answers `unsupported format for accessing property` to 150 and to
+    // any negative value, so the builder clamps to its usable range first.
+    assert_eq!(
+        music::volume_request(3, 150.0),
+        r#"{"command":["set_property","volume",130],"request_id":3}"#
+    );
+    assert_eq!(
+        music::volume_request(4, -10.0),
+        r#"{"command":["set_property","volume",0],"request_id":4}"#
+    );
+    assert_eq!(
+        music::get_volume_request(5),
+        r#"{"command":["get_property","volume"],"request_id":5}"#
+    );
+    assert_eq!(
+        music::mute_request(6, true),
+        r#"{"command":["set_property","mute",true],"request_id":6}"#
+    );
+    assert_eq!(
+        music::mute_request(7, false),
+        r#"{"command":["set_property","mute",false],"request_id":7}"#
+    );
+    assert_eq!(
+        music::mute_state_request(8),
+        r#"{"command":["get_property","mute"],"request_id":8}"#
+    );
+}
+
+#[test]
+fn the_volume_is_clamped_before_it_reaches_the_player() {
+    assert_eq!(music::MAX_VOLUME, 130.0);
+    assert_eq!(music::clamp_volume(60.0), 60.0);
+    assert_eq!(music::clamp_volume(0.0), 0.0);
+    assert_eq!(music::clamp_volume(130.0), 130.0);
+    assert_eq!(music::clamp_volume(150.0), 130.0);
+    assert_eq!(music::clamp_volume(130.5), 130.0);
+    assert_eq!(music::clamp_volume(-10.0), 0.0);
+    assert_eq!(music::clamp_volume(50.5), 50.5);
+    // A value no JSON number should have produced still cannot reach mpv.
+    assert_eq!(music::clamp_volume(f64::NAN), 0.0);
+    assert_eq!(music::clamp_volume(f64::INFINITY), 130.0);
+}
+
+#[test]
+fn one_bare_step_is_fifteen_percent_and_never_leaves_the_range() {
+    assert_eq!(music::VOLUME_STEP, 15.0);
+    assert_eq!(music::stepped_volume(100.0, music::VOLUME_STEP), 115.0);
+    assert_eq!(music::stepped_volume(120.0, music::VOLUME_STEP), 130.0);
+    assert_eq!(music::stepped_volume(130.0, music::VOLUME_STEP), 130.0);
+    assert_eq!(music::stepped_volume(5.0, -music::VOLUME_STEP), 0.0);
+    assert_eq!(music::stepped_volume(20.0, -music::VOLUME_STEP), 5.0);
+    assert_eq!(music::stepped_volume(0.0, -music::VOLUME_STEP), 0.0);
+}
+
+#[test]
+fn a_volume_reply_is_read_as_a_number_and_a_mute_reply_as_a_flag() {
+    assert_eq!(
+        music::reply_volume(&music::parse_reply(MPV_VOLUME_REPLY, 1)),
+        Some(100.0)
+    );
+    assert_eq!(
+        music::reply_volume(&music::parse_reply(MPV_VOLUME_60_REPLY, 4)),
+        Some(60.0)
+    );
+    // `set_property` answers with no `data` at all: a success that says
+    // nothing, like `stop`.
+    assert_eq!(
+        music::parse_reply(MPV_SET_VOLUME_REPLY, 3),
+        IpcReply::Ok(None)
+    );
+    assert_eq!(music::data_volume(Some(&json!(50.5))), Some(50.5));
+    // A title is not a volume, and neither is a missing value.
+    assert_eq!(
+        music::reply_volume(&music::parse_reply(MPV_TITLE_REPLY, 1)),
+        None
+    );
+    assert_eq!(music::reply_volume(&IpcReply::Ok(None)), None);
+    assert_eq!(music::reply_volume(&IpcReply::Ignored), None);
+    // mpv's own refusal keeps its words, so the sentence can repeat them.
+    assert_eq!(
+        music::parse_reply(MPV_VOLUME_OVER_REPLY, 7),
+        IpcReply::Failed("unsupported format for accessing property".to_owned())
+    );
+    assert_eq!(
+        music::parse_reply(MPV_MUTE_TRUE_REPLY, 15),
+        IpcReply::Ok(Some(json!(true)))
+    );
+    assert_eq!(music::data_muted(Some(&json!(true))), Some(true));
+    assert_eq!(
+        music::parse_reply(MPV_MUTE_FALSE_REPLY, 13),
+        IpcReply::Ok(Some(json!(false)))
+    );
+    assert_eq!(music::data_muted(Some(&json!(false))), Some(false));
+    assert_eq!(music::data_muted(Some(&json!(1))), None);
+    assert_eq!(music::data_muted(None), None);
+}
+
+#[test]
+fn the_volume_arguments_become_one_action() {
+    use music::{VolumeAction, VolumeCall};
+
+    assert_eq!(
+        music::volume_call(&json!({ "action": "up" })),
+        VolumeCall::Run(VolumeAction::Up)
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "down" })),
+        VolumeCall::Run(VolumeAction::Down)
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "mute" })),
+        VolumeCall::Run(VolumeAction::Mute)
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "unmute" })),
+        VolumeCall::Run(VolumeAction::Unmute)
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "status" })),
+        VolumeCall::Run(VolumeAction::Status)
+    );
+    // The action is read forgivingly: trimmed, any case, a number or a
+    // percent sign in the level a model may write.
+    assert_eq!(
+        music::volume_call(&json!({ "action": " UP " })),
+        VolumeCall::Run(VolumeAction::Up)
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set", "level": 60 })),
+        VolumeCall::Run(VolumeAction::Set(60.0))
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set", "level": 50.5 })),
+        VolumeCall::Run(VolumeAction::Set(50.5))
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set", "level": "60 %" })),
+        VolumeCall::Run(VolumeAction::Set(60.0))
+    );
+    // `set` without a usable number is its own sentence, not a bad action.
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set" })),
+        VolumeCall::MissingLevel
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set", "level": "alto" })),
+        VolumeCall::MissingLevel
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "set", "level": true })),
+        VolumeCall::MissingLevel
+    );
+    assert_eq!(
+        music::volume_call(&json!({ "action": "subir" })),
+        VolumeCall::Unknown
+    );
+    assert_eq!(music::volume_call(&json!({})), VolumeCall::Unknown);
+    assert_eq!(
+        music::volume_call(&json!({ "__raw__": "{\"action\"" })),
+        VolumeCall::Unknown
+    );
+}
+
+#[test]
+fn the_volume_texts_say_the_number_that_was_really_set() {
+    // The percent in the sentence is the clamped one, so the model starts the
+    // next bare "sube"/"baja" from the truth.
+    assert_eq!(music::volume_set(60.0), "Música: volumen al 60 %.");
+    assert_eq!(music::volume_set(50.5), "Música: volumen al 50.5 %.");
+    assert_eq!(music::volume_set(150.0), "Música: volumen al 130 %.");
+    assert_eq!(music::volume_set(-10.0), "Música: volumen al 0 %.");
+    assert!(music::muted().contains("silencio") || music::muted().contains("silencié"));
+    assert_ne!(music::muted(), music::unmuted());
+    assert!(music::unmuted().contains("silencio"));
+    // Status: the volume, whether it is silenced, and the title when it has one.
+    assert_eq!(
+        music::volume_status(60.0, false, Some(MPV_TITLE)),
+        format!("Música: «{MPV_TITLE}» suena al 60 %.")
+    );
+    assert_eq!(
+        music::volume_status(40.0, true, Some(MPV_TITLE)),
+        format!("Música: «{MPV_TITLE}» está al 40 %, en silencio.")
+    );
+    assert_eq!(
+        music::volume_status(60.0, false, None),
+        "Música: el volumen está al 60 %."
+    );
+    assert_eq!(
+        music::volume_status(60.0, true, None),
+        "Música: el volumen está al 60 %, en silencio."
+    );
+    // A blank title is no title at all.
+    assert_eq!(
+        music::volume_status(60.0, false, Some("  ")),
+        "Música: el volumen está al 60 %."
+    );
+    assert!(music::volume_missing_level().contains("level"));
+    let unknown = music::volume_unknown_action();
+    for action in ["up", "down", "set", "mute", "unmute", "status"] {
+        assert!(unknown.contains(action), "{unknown}");
+    }
+    assert!(music::volume_unreadable().contains("volumen"));
+    // With nothing playing the volume tool says what the other music tools
+    // say, so the model has one sentence for it.
+    assert!(music::nothing_playing().contains("nada sonando"));
 }

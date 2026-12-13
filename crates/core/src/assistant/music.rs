@@ -39,17 +39,27 @@ pub const TOOL_PLAY_MUSIC: &str = "play_music";
 pub const TOOL_PLAY_PLAYLIST: &str = "play_playlist";
 pub const TOOL_MUSIC_STOP: &str = "music_stop";
 pub const TOOL_MUSIC_NEXT: &str = "music_next";
+pub const TOOL_MUSIC_VOLUME: &str = "music_volume";
 
-/// The four music tools, in the order [`tool_specs`] offers them.
-pub const TOOL_NAMES: [&str; 4] = [
+/// The loudest volume mpv accepts here (`--volume-max` defaults to 130). A
+/// higher percent is not clamped by mpv, it is refused: `set_property volume
+/// 150` answers `unsupported format for accessing property` and leaves the
+/// volume as it was (measured), so the request builder clamps first.
+pub const MAX_VOLUME: f64 = 130.0;
+/// What one bare "sube"/"baja" moves the volume, in percent.
+pub const VOLUME_STEP: f64 = 15.0;
+
+/// The five music tools, in the order [`tool_specs`] offers them.
+pub const TOOL_NAMES: [&str; 5] = [
     TOOL_PLAY_MUSIC,
     TOOL_PLAY_PLAYLIST,
     TOOL_MUSIC_STOP,
     TOOL_MUSIC_NEXT,
+    TOOL_MUSIC_VOLUME,
 ];
 
-/// The music tools as the model sees them: one takes a search query, the
-/// other three take nothing.
+/// The music tools as the model sees them: one takes a search query, three
+/// take nothing, and the volume one takes its action (plus a level for `set`).
 pub fn tool_specs() -> Vec<Value> {
     vec![
         json!({
@@ -93,6 +103,35 @@ pub fn tool_specs() -> Vec<Value> {
                 "name": TOOL_MUSIC_NEXT,
                 "description": "Pasa a la siguiente pista de lo que está sonando. No lleva argumentos.",
                 "parameters": { "type": "object", "properties": {} },
+            }
+        }),
+        // One tool for every volume action on purpose: the model already
+        // picks a name, an action string keeps its choice surface as small as
+        // the other music tools' instead of adding six more names to learn.
+        json!({
+            "type": "function",
+            "function": {
+                "name": TOOL_MUSIC_VOLUME,
+                "description": "Mueve el volumen de la música que puso Nova (el del reproductor, \
+                                nunca el del sistema). Acciones: up (subir un paso), down (bajar \
+                                un paso), set (poner un nivel concreto con level), mute (silenciar), \
+                                unmute (quitar el silencio) y status (en qué volumen está). Devuelve \
+                                el porcentaje real que quedó puesto.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["up", "down", "set", "mute", "unmute", "status"],
+                            "description": "Qué hacer con el volumen.",
+                        },
+                        "level": {
+                            "type": "number",
+                            "description": "Solo para action=set: el volumen en porcentaje (0 a 130).",
+                        },
+                    },
+                    "required": ["action"],
+                },
             }
         }),
     ]
@@ -169,6 +208,116 @@ pub fn path_request(request_id: u64) -> String {
     json_line(request_id, &["get_property", "path"])
 }
 
+/// `set_property volume`: the percent [clamped](clamp_volume) to what mpv
+/// accepts, written as an integer when it is a whole percent (`60`, not
+/// `60.0`).
+pub fn volume_request(request_id: u64, percent: f64) -> String {
+    json_command(
+        request_id,
+        json!(["set_property", "volume", volume_number(percent)]),
+    )
+}
+
+/// `get_property volume`: the percent the player is at, which is what a bare
+/// "sube"/"baja" steps from.
+pub fn get_volume_request(request_id: u64) -> String {
+    json_line(request_id, &["get_property", "volume"])
+}
+
+/// `set_property mute`: silence this player without touching any other.
+pub fn mute_request(request_id: u64, muted: bool) -> String {
+    json_command(request_id, json!(["set_property", "mute", muted]))
+}
+
+/// `get_property mute`: whether this player is silenced right now.
+pub fn mute_state_request(request_id: u64) -> String {
+    json_line(request_id, &["get_property", "mute"])
+}
+
+/// The volume [clamped](clamp_volume) to what mpv accepts; a value no JSON
+/// number should have produced (`NaN`) lands on silence instead of passing
+/// through as `null`.
+pub fn volume_number(percent: f64) -> Value {
+    let percent = clamp_volume(percent);
+    if percent.fract() == 0.0 {
+        json!(percent as i64)
+    } else {
+        json!(percent)
+    }
+}
+
+/// A percent inside mpv's usable range: `0` is silence, `130` is its
+/// loudest, and mpv refuses anything outside instead of clamping it.
+pub fn clamp_volume(percent: f64) -> f64 {
+    if percent.is_nan() {
+        return 0.0;
+    }
+    percent.clamp(0.0, MAX_VOLUME)
+}
+
+/// [`clamp_volume`] applied to `current + delta`: where one step up or down
+/// lands, and the only arithmetic a bare "sube"/"baja" needs.
+pub fn stepped_volume(current: f64, delta: f64) -> f64 {
+    clamp_volume(current + delta)
+}
+
+/// What the model asked `music_volume` to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VolumeAction {
+    Up,
+    Down,
+    /// A percent the model computed; the request builder clamps it.
+    Set(f64),
+    Mute,
+    Unmute,
+    Status,
+}
+
+/// `music_volume`'s arguments after parsing: an action to run, or the reason
+/// there is nothing to run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VolumeCall {
+    Run(VolumeAction),
+    /// `action: "set"` without a usable `level`.
+    MissingLevel,
+    /// No `action`, or one this tool does not offer.
+    Unknown,
+}
+
+/// The `action` argument of `music_volume` as one [`VolumeCall`]. Read
+/// forgivingly — trimmed, any case, and a `level` written as `60`, `60.0` or
+/// `"60 %"` — because a model speaking Spanish writes all three.
+pub fn volume_call(arguments: &Value) -> VolumeCall {
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "up" => VolumeCall::Run(VolumeAction::Up),
+        "down" => VolumeCall::Run(VolumeAction::Down),
+        "set" => match level_of(arguments.get("level")) {
+            Some(level) => VolumeCall::Run(VolumeAction::Set(level)),
+            None => VolumeCall::MissingLevel,
+        },
+        "mute" => VolumeCall::Run(VolumeAction::Mute),
+        "unmute" => VolumeCall::Run(VolumeAction::Unmute),
+        "status" => VolumeCall::Run(VolumeAction::Status),
+        _ => VolumeCall::Unknown,
+    }
+}
+
+/// `set`'s `level`: a number, or the text a model may write instead.
+fn level_of(value: Option<&Value>) -> Option<f64> {
+    let level = match value? {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().trim_end_matches('%').trim().parse().ok()?,
+        _ => return None,
+    };
+    level.is_finite().then_some(level)
+}
+
 /// One line of mpv's socket, matched against the request it answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IpcReply {
@@ -212,6 +361,25 @@ pub fn reply_text(reply: &IpcReply) -> Option<String> {
 pub fn data_text(data: Option<&Value>) -> Option<String> {
     let text = data?.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The percent a `get_property volume` reply carried (mpv answers
+/// `{"data":100.000000,...}`).
+pub fn reply_volume(reply: &IpcReply) -> Option<f64> {
+    match reply {
+        IpcReply::Ok(data) => data_volume(data.as_ref()),
+        IpcReply::Failed(_) | IpcReply::Ignored => None,
+    }
+}
+
+/// [`reply_volume`] for a caller that already holds its reply's `data`.
+pub fn data_volume(data: Option<&Value>) -> Option<f64> {
+    data?.as_f64().filter(|value| value.is_finite())
+}
+
+/// The flag a `get_property mute` reply carried.
+pub fn data_muted(data: Option<&Value>) -> Option<bool> {
+    data?.as_bool()
 }
 
 /// The title to speak, when mpv has resolved one. Until a search resolves,
@@ -307,6 +475,54 @@ pub fn nothing_playing() -> String {
     "Música: no hay nada sonando ahora mismo.".to_owned()
 }
 
+/// What the model reads after the volume moved, with the percent that was
+/// really set — after clamping, so the next bare "sube"/"baja" starts from
+/// the truth instead of over- or undershooting.
+pub fn volume_set(percent: f64) -> String {
+    format!("Música: volumen al {} %.", clamp_volume(percent))
+}
+
+/// What the model reads after `mute`.
+pub fn muted() -> String {
+    "Música: silencié la música; sigue sonando, sin audio.".to_owned()
+}
+
+/// What the model reads after `unmute`.
+pub fn unmuted() -> String {
+    "Música: quité el silencio, la música vuelve a sonar.".to_owned()
+}
+
+/// What the model reads for `status`: the volume, whether it is silenced, and
+/// the title when the player names one.
+pub fn volume_status(percent: f64, muted: bool, title: Option<&str>) -> String {
+    let percent = clamp_volume(percent);
+    let silence = if muted { ", en silencio" } else { "" };
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) if muted => format!("Música: «{title}» está al {percent} %{silence}."),
+        Some(title) => format!("Música: «{title}» suena al {percent} %."),
+        None => format!("Música: el volumen está al {percent} %{silence}."),
+    }
+}
+
+/// What the model reads when `set` arrived without a number.
+pub fn volume_missing_level() -> String {
+    "Música: para poner un volumen concreto falta el número en el argumento level (de 0 a \
+     130)."
+        .to_owned()
+}
+
+/// What the model reads when it asked for a volume action that does not exist.
+pub fn volume_unknown_action() -> String {
+    "Música: esa acción de volumen no existe. Las que hay son up (subir), down (bajar), set \
+     (con level), mute (silenciar), unmute (quitar el silencio) y status (en qué volumen está)."
+        .to_owned()
+}
+
+/// What the model reads when the player answered without a volume to report.
+pub fn volume_unreadable() -> String {
+    "Música: mpv no me dijo en qué volumen está, así que no lo toqué.".to_owned()
+}
+
 /// What the model reads when nobody configured a playlist.
 pub fn playlist_not_configured() -> String {
     format!(
@@ -361,5 +577,10 @@ pub fn missing_query() -> String {
 /// `request_id` its reply echoes (the workspace's `serde_json` keeps the
 /// insertion order, so the line is exactly this shape).
 fn json_line(request_id: u64, command: &[&str]) -> String {
+    json_command(request_id, json!(command))
+}
+
+/// [`json_line`] for a command that carries more than text (a volume, a flag).
+fn json_command(request_id: u64, command: Value) -> String {
     json!({ "command": command, "request_id": request_id }).to_string()
 }

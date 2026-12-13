@@ -61,7 +61,7 @@ const CLOCK_RULE: &str =
 
 /// The `tools` array of a request, in the wire shape both dialects of
 /// `gentle_core::llm` serialize today, so the model knows what it can call:
-/// the clock needs no tool, and the weather, the search and the four music
+/// the clock needs no tool, and the weather, the search and the five music
 /// tools are offered every round.
 pub fn tool_specs() -> Vec<Value> {
     let mut specs = vec![
@@ -100,8 +100,14 @@ pub fn tool_specs() -> Vec<Value> {
 
 /// The names [`tool_specs`] offers, for a caller that has to tell a known
 /// tool from a hallucinated one.
-pub fn tool_names() -> [&'static str; 6] {
-    let [play_music, play_playlist, music_stop, music_next] = music::TOOL_NAMES;
+pub fn tool_names() -> [&'static str; 7] {
+    let [
+        play_music,
+        play_playlist,
+        music_stop,
+        music_next,
+        music_volume,
+    ] = music::TOOL_NAMES;
     [
         TOOL_GET_WEATHER,
         TOOL_WEB_SEARCH,
@@ -109,6 +115,7 @@ pub fn tool_names() -> [&'static str; 6] {
         play_playlist,
         music_stop,
         music_next,
+        music_volume,
     ]
 }
 

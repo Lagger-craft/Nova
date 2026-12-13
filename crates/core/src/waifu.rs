@@ -101,6 +101,124 @@ pub fn primary_display_index(
         .position(|&(x, y, _, _)| (x, y) == (primary.0, primary.1))
 }
 
+/// A window as niri reports it, reduced to the parts placement needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedWindow {
+    /// The workspace the window is on.
+    pub workspace_id: u64,
+    /// The window's tile, in the output's layout pixels.
+    pub tile: (f64, f64),
+    /// The window's offset inside that tile (its border), in layout pixels.
+    pub offset: (f64, f64),
+}
+
+/// How far a fullscreen window's tile may be from its output's size, in
+/// layout pixels: niri reports them as `f64` and rounding must not hide a
+/// fullscreen window.
+pub const FULLSCREEN_TOLERANCE: f64 = 1.;
+
+/// Whether any window on `focused_workspace` is fullscreen on the output of
+/// that size (S6).
+///
+/// Other workspaces' windows never count, even on the same output: the user
+/// asked for the overlay to move while the workspace they are ON shows a
+/// fullscreen window.
+///
+/// niri 26.04's IPC reports no fullscreen flag (its `Window` has ten fields:
+/// `id`, `title`, `app_id`, `pid`, `workspace_id`, `is_focused`, `is_floating`,
+/// `is_urgent`, `layout`, `focus_timestamp`), so the state is read from the
+/// geometry a fullscreen window necessarily has: a tile exactly as large as
+/// the output with no border offset. Gaps shrink every tiled window's tile, so
+/// a normal column can never match.
+pub fn has_fullscreen_window(
+    windows: &[PlacedWindow],
+    focused_workspace: u64,
+    output: (f64, f64),
+) -> bool {
+    windows.iter().any(|window| {
+        window.workspace_id == focused_workspace
+            && (window.tile.0 - output.0).abs() <= FULLSCREEN_TOLERANCE
+            && (window.tile.1 - output.1).abs() <= FULLSCREEN_TOLERANCE
+            && window.offset.0.abs() <= FULLSCREEN_TOLERANCE
+            && window.offset.1.abs() <= FULLSCREEN_TOLERANCE
+    })
+}
+
+/// Consecutive polls that must agree before the overlay moves.
+///
+/// One poll is not enough: entering and leaving fullscreen both pass through
+/// transient states (a game's splash, a maximize, a workspace switch), and the
+/// overlay must not flap between outputs while they settle.
+pub const PLACEMENT_DEBOUNCE_POLLS: u8 = 2;
+
+/// One placement poll, in the terms the decision is made in: a fullscreen
+/// window on the focused workspace, the dodge output's top-left corner, the
+/// corner of the output the pointer is on, and the one the overlay sits on
+/// now. Every corner is `(x, y)` in layout pixels; `None` is "unknown", which
+/// never moves the overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementPoll {
+    pub fullscreen: bool,
+    pub dodge: Option<(i32, i32)>,
+    pub pointer: Option<(i32, i32)>,
+    pub current: Option<(i32, i32)>,
+}
+
+/// The overlay's normal → dodging → normal state (S6).
+///
+/// [`Self::poll`] answers with the output corner to move the overlay to, or
+/// `None` to leave it where it is, so the same machine serves a session whose
+/// outputs appear and disappear under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverlayPlacement {
+    fullscreen_polls: u8,
+    normal_polls: u8,
+    dodging: bool,
+}
+
+impl OverlayPlacement {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the overlay is standing aside for a fullscreen window.
+    pub fn is_dodging(&self) -> bool {
+        self.dodging
+    }
+
+    /// Feed one poll, answering the output corner the overlay must move to
+    /// (S6): the dodge output while the focused workspace shows a fullscreen
+    /// window, the pointer's output once it stops, and nothing while a poll
+    /// disagrees with the state the overlay is in.
+    pub fn poll(&mut self, poll: PlacementPoll) -> Option<(i32, i32)> {
+        if poll.fullscreen {
+            self.normal_polls = 0;
+            self.fullscreen_polls = self.fullscreen_polls.saturating_add(1);
+            if self.fullscreen_polls < PLACEMENT_DEBOUNCE_POLLS || self.dodging {
+                return None;
+            }
+            // No dodge output among the outputs: stay put, and stop counting,
+            // so a second output appearing later starts its own two polls.
+            let Some(target) = poll.dodge else {
+                self.fullscreen_polls = 0;
+                return None;
+            };
+            self.dodging = true;
+            return (poll.current != Some(target)).then_some(target);
+        }
+        self.fullscreen_polls = 0;
+        self.normal_polls = self.normal_polls.saturating_add(1);
+        if self.normal_polls < PLACEMENT_DEBOUNCE_POLLS || !self.dodging {
+            return None;
+        }
+        self.dodging = false;
+        // The way back is the pointer's output; without one, the overlay
+        // stays where it is rather than guessing.
+        let target = poll.pointer?;
+        (poll.current != Some(target)).then_some(target)
+    }
+}
+
 /// Default time between mouth toggles while speaking.
 pub const DEFAULT_MOUTH_INTERVAL_MS: u64 = 120;
 
@@ -423,5 +541,213 @@ mod tests {
             ))),
             WaifuState::Speaking
         );
+    }
+
+    /// A window on `workspace` whose tile fills `output` and has no border
+    /// offset, as niri reports a fullscreen one.
+    fn fullscreen(workspace: u64, output: (f64, f64)) -> PlacedWindow {
+        PlacedWindow {
+            workspace_id: workspace,
+            tile: output,
+            offset: (0., 0.),
+        }
+    }
+
+    /// A tiled column on `workspace`: the output's height less the gaps, with
+    /// the usual border offset.
+    fn tiled(workspace: u64, output: (f64, f64)) -> PlacedWindow {
+        PlacedWindow {
+            workspace_id: workspace,
+            tile: (1268., output.1 - 48.),
+            offset: (2., 2.),
+        }
+    }
+
+    #[test]
+    fn fullscreen_counts_only_on_the_focused_workspace() {
+        const DP1: (f64, f64) = (2560., 1080.);
+        const HDMI: (f64, f64) = (1080., 1920.);
+        // The user's case: another workspace's fullscreen window (a film on
+        // the second monitor) is not what they are looking at.
+        let windows = [fullscreen(5, HDMI), tiled(1, DP1)];
+        assert!(!has_fullscreen_window(&windows, 1, DP1));
+        assert!(has_fullscreen_window(&windows, 5, HDMI));
+        // Tiled windows never count, whatever workspace they are on.
+        assert!(!has_fullscreen_window(&[tiled(1, DP1)], 1, DP1));
+        // The same tiled geometry IS fullscreen when the output is that
+        // small: the rule is geometry against the output, not a size.
+        assert!(has_fullscreen_window(&[fullscreen(7, HDMI)], 7, HDMI));
+        assert!(!has_fullscreen_window(&[], 1, DP1));
+        // A floating window dragged to fill the output still has a border
+        // offset of its own when it is not fullscreen.
+        let bordered = PlacedWindow {
+            workspace_id: 1,
+            tile: DP1,
+            offset: (2., 2.),
+        };
+        assert!(!has_fullscreen_window(&[bordered], 1, DP1));
+    }
+
+    #[test]
+    fn the_first_fullscreen_poll_does_not_move_the_overlay() {
+        let mut placement = OverlayPlacement::new();
+        let poll = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: Some((1080, 370)),
+            current: Some((1080, 370)),
+        };
+        assert_eq!(placement.poll(poll), None);
+        assert!(!placement.is_dodging());
+        assert_eq!(placement.poll(poll), Some((0, 0)));
+        assert!(placement.is_dodging());
+        // Further fullscreen polls are no-ops while the overlay stands aside.
+        assert_eq!(placement.poll(poll), None);
+        assert_eq!(placement.poll(poll), None);
+    }
+
+    #[test]
+    fn flapping_fullscreen_never_moves_the_overlay() {
+        let mut placement = OverlayPlacement::new();
+        let dodge = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: Some((1080, 370)),
+            current: Some((1080, 370)),
+        };
+        let normal = PlacementPoll {
+            fullscreen: false,
+            ..dodge
+        };
+        // A state that never holds for two polls in a row (a splash, a
+        // toggled window) must leave the overlay alone in either direction.
+        for poll in [dodge, normal, dodge, normal, dodge, normal] {
+            assert_eq!(placement.poll(poll), None);
+        }
+        assert!(!placement.is_dodging());
+    }
+
+    #[test]
+    fn no_dodge_output_keeps_the_overlay_where_it_is() {
+        let mut placement = OverlayPlacement::new();
+        let poll = PlacementPoll {
+            fullscreen: true,
+            dodge: None,
+            pointer: Some((1080, 370)),
+            current: Some((1080, 370)),
+        };
+        for _ in 0..5 {
+            assert_eq!(placement.poll(poll), None);
+        }
+        // Not dodging, so the overlay is still on the ordinary path: it must
+        // not "recover" to the pointer's output later either.
+        assert!(!placement.is_dodging());
+        assert_eq!(
+            placement.poll(PlacementPoll {
+                fullscreen: false,
+                pointer: Some((0, 0)),
+                current: Some((1080, 370)),
+                ..poll
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn leaving_fullscreen_returns_to_the_pointers_output() {
+        let mut placement = OverlayPlacement::new();
+        let dodge = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: Some((1080, 370)),
+            current: Some((1080, 370)),
+        };
+        assert_eq!(placement.poll(dodge), None);
+        assert_eq!(placement.poll(dodge), Some((0, 0)));
+        // The user moved the pointer while the film played: the way back is
+        // where the pointer is now, not where the overlay came from.
+        let back = PlacementPoll {
+            fullscreen: false,
+            pointer: Some((3640, 370)),
+            current: Some((0, 0)),
+            ..dodge
+        };
+        assert_eq!(placement.poll(back), None, "one poll is not recovery");
+        assert!(placement.is_dodging());
+        assert_eq!(placement.poll(back), Some((3640, 370)));
+        assert!(!placement.is_dodging());
+        assert_eq!(placement.poll(back), None);
+    }
+
+    #[test]
+    fn an_unknown_pointer_output_leaves_the_overlay_on_the_dodge_output() {
+        let mut placement = OverlayPlacement::new();
+        let dodge = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: None,
+            current: Some((1080, 370)),
+        };
+        assert_eq!(placement.poll(dodge), None);
+        assert_eq!(placement.poll(dodge), Some((0, 0)));
+        let back = PlacementPoll {
+            fullscreen: false,
+            current: Some((0, 0)),
+            ..dodge
+        };
+        assert_eq!(placement.poll(back), None);
+        // Nothing knows where the pointer is: the overlay stays, and a later
+        // fullscreen window dodges afresh rather than being ignored.
+        assert_eq!(placement.poll(back), None);
+        assert!(!placement.is_dodging());
+        let again = PlacementPoll {
+            fullscreen: true,
+            ..back
+        };
+        assert_eq!(placement.poll(again), None);
+        // Two agreeing polls dodge afresh; the surface is already there, so
+        // there is nothing to move.
+        assert_eq!(placement.poll(again), None);
+        assert!(placement.is_dodging());
+    }
+
+    #[test]
+    fn a_dodge_to_where_the_overlay_already_is_moves_nothing() {
+        let mut placement = OverlayPlacement::new();
+        let poll = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: Some((0, 0)),
+            current: Some((0, 0)),
+        };
+        assert_eq!(placement.poll(poll), None);
+        // It reaches the dodging state all the same, so leaving fullscreen
+        // still takes it back to the pointer.
+        assert_eq!(placement.poll(poll), None);
+        assert!(placement.is_dodging());
+        let back = PlacementPoll {
+            fullscreen: false,
+            pointer: Some((1080, 370)),
+            current: Some((0, 0)),
+            ..poll
+        };
+        assert_eq!(placement.poll(back), None);
+        assert_eq!(placement.poll(back), Some((1080, 370)));
+    }
+
+    #[test]
+    fn an_unknown_current_output_still_moves_once() {
+        // Before the surface knows its output, the target is where it goes.
+        // Later polls must not repeat the move for the same state.
+        let mut placement = OverlayPlacement::new();
+        let poll = PlacementPoll {
+            fullscreen: true,
+            dodge: Some((0, 0)),
+            pointer: Some((1080, 370)),
+            current: None,
+        };
+        assert_eq!(placement.poll(poll), None);
+        assert_eq!(placement.poll(poll), Some((0, 0)));
+        assert_eq!(placement.poll(poll), None);
     }
 }

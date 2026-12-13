@@ -9,6 +9,18 @@ can bind one key press per call.
 
 ## Specs
 
+S6 — (user verbatim, 2026-12-13) "En el caso que detecte que hay un programa en fullscreen
+en la workspace que yo estoy ocupando podría moverse al monitor HDMI-A-1. Cuando salga de
+la ventana de fullscreen volver al monitor donde se encuentra mi cursor." → the overlay:
+(a) when a fullscreen window exists on the currently focused workspace, relocates itself to
+the HDMI-A-1 output (top-left anchor of THAT output; if HDMI-A-1 is absent, stay put);
+(b) when no fullscreen window remains on the focused workspace, returns to the top-left
+anchor of the output that currently contains the POINTER (not the last-known monitor);
+(c) fullscreen state must be observed without busy-work: reuse existing overlay timers with
+a ~1–2 s niri IPC poll (`niri msg -j windows` via the session socket) or niri's event stream
+— the writer picks and justifies; Linux/niri-gated (`#[cfg]`), macOS/Windows behavior
+unchanged; must degrade silently when the niri socket is unavailable (non-niri sessions).
+
 S5 — (user verbatim, 2026-12-13) "El parpadeo es demasiado intenso y todavía falta que
 quede el overlay en la parte superior izquierda del escritorio y siga mi cursor. Una vez
 que mantengo el Super+Z empieza a parpadear y al soltarlo deja de hacerlo, pero con la
@@ -57,6 +69,12 @@ window, hold), then repair the release/pair filter in crates/app/src/platform/ho
 keeping the cap timer semantics. Route: writer. Commit: 1.
 T3 — Overlay fixed at the top-left corner of the primary output (crates/app/src/features/
 waifu/mod.rs origin computation). Route: writer. Commit: 1.
+T4 — Fullscreen-avoidance relocation per S6 (same overlay surface, AFTER T3 lands — they
+collide). Needs: pure decision logic (state machine: normal → dodging → normal; target =
+HDMI-A-1 while any fullscreen on focused workspace; return = pointer's output) with unit
+tests in gentle-core where it fits; niri socket query (json) behind the existing config
+seams; monitor/pointer mapping reusing the RandR primary-rect code. Route: writer.
+Commit: 1.
 
 ## Log
 
@@ -79,3 +97,5 @@ L6 — User placement decision (assistant choice, verbatim): "1. Fija arriba a l
 (value: fixed)" — top-left corner, no cursor following; supersedes the "siga mi cursor"
 wording in S5/L4. If blinking still feels intense after T1b, tune BLINK_PERIOD_MS in a
 separate unit.
+L7 — User adds S6 verbatim (fullscreen → HDMI-A-1, return → pointer's monitor). Sequenced
+as T4 after T3 (same files, no parallel writers).

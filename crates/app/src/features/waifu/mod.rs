@@ -6,19 +6,28 @@
 //! so the companion stays on the desktop instead of in one workspace. Every
 //! other session gets the floating, click-through toplevel it had before.
 //!
+//! It also moves out of a fullscreen window's way (S6/T4): while the focused
+//! workspace shows one, the layer surface is recreated on `HDMI-A-1`, and it
+//! comes back to the output the pointer is on when the window stops being
+//! fullscreen. niri's IPC supplies the windows and outputs, XWayland supplies
+//! the pointer (see [`poll_placement`]).
+//!
 //! Animation and state transitions come from `gentle_core::waifu`; this
 //! module only owns the surface, the images and the bridge from the hotkey
 //! thread into GPUI. T7 can publish speech through [`set_speaking`].
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gentle_core::display_server::DisplayServer;
 use gentle_core::waifu::{
     BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, SpeechEnvelope, WaifuEvent, WaifuState,
-    frame as pick_frame, mouth_open, mouth_open_from_envelope, overlay_bounds,
-    primary_display_index,
+    frame as pick_frame, mouth_open, mouth_open_from_envelope,
+};
+#[cfg(target_os = "linux")]
+use gentle_core::waifu::{
+    OverlayPlacement, PlacementPoll, has_fullscreen_window, overlay_bounds, primary_display_index,
 };
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
@@ -38,15 +47,39 @@ const FRAME_DELAY: Duration = Duration::from_millis(33);
 
 /// Events from any thread are queued here and applied on the GPUI thread.
 static EVENTS: OnceLock<async_channel::Sender<WaifuEvent>> = OnceLock::new();
-static WINDOW: OnceLock<AnyWindowHandle> = OnceLock::new();
+/// Every overlay surface alive: there is one, except while the layer surface
+/// is being recreated on another output (S6/T4), when the new handle joins
+/// before the old one closes.
+static SURFACES: Mutex<Vec<AnyWindowHandle>> = Mutex::new(Vec::new());
+
+fn surfaces() -> std::sync::MutexGuard<'static, Vec<AnyWindowHandle>> {
+    SURFACES.lock().unwrap_or_else(|poison| poison.into_inner())
+}
 
 struct Overlay {
     state: WaifuState,
     view: Option<WeakEntity<WaifuView>>,
+    /// The view held strongly, so a surface recreated on another output keeps
+    /// its frames and blink phase instead of starting over (S6/T4).
+    view_entity: Option<Entity<WaifuView>>,
     /// The amplitude timeline of the speech currently playing, when T7 has
     /// one. `None` keeps T6's timer-driven mouth for plain `set_speaking`.
     envelope: Option<SpeechEnvelope>,
     speech_started_at: Option<Instant>,
+    /// The layer surface and the output it was asked for (S6/T4).
+    #[cfg(target_os = "linux")]
+    surface: Option<Surface>,
+    /// normal → dodging → normal, with its debounce (S6/T4).
+    #[cfg(target_os = "linux")]
+    placement: OverlayPlacement,
+}
+
+/// The one layer surface, and the output it was created on.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct Surface {
+    handle: AnyWindowHandle,
+    display: Option<DisplayId>,
 }
 
 impl Global for Overlay {}
@@ -57,8 +90,13 @@ fn ensure_global(cx: &mut App) {
         cx.set_global(Overlay {
             state: WaifuState::Idle,
             view: None,
+            view_entity: None,
             envelope: None,
             speech_started_at: None,
+            #[cfg(target_os = "linux")]
+            surface: None,
+            #[cfg(target_os = "linux")]
+            placement: OverlayPlacement::new(),
         });
     }
 }
@@ -106,7 +144,7 @@ pub fn set_listening(listening: bool) {
 /// Whether a closing window is this overlay, so the main window still owns
 /// the app's lifetime.
 pub fn is_overlay(window: &AnyWindowHandle) -> bool {
-    WINDOW.get().is_some_and(|overlay| overlay == window)
+    surfaces().contains(window)
 }
 
 fn apply(event: WaifuEvent, cx: &mut App) {
@@ -134,47 +172,90 @@ fn apply(event: WaifuEvent, cx: &mut App) {
 /// falls back to a plain coloured shape.
 pub fn init(cx: &mut App) {
     ensure_bridge(cx);
-    let (handle, view) = match open_layer_surface(cx) {
-        Some(opened) => opened,
-        None => open_floating_window(cx),
+    let display = requested_display(cx);
+    let (handle, view, layered) = match open_layer_surface(cx, display, None) {
+        Ok((handle, view)) => (handle, view, true),
+        Err(reason) => {
+            // Loud on purpose: this session lost a desktop-level overlay, not
+            // just some window. The fallback below keeps the companion
+            // visible and voice working.
+            eprintln!(
+                "nova: waifu layer-shell unavailable ({reason}); using the floating companion window"
+            );
+            let (handle, view) = open_floating_window(cx);
+            (handle, view, false)
+        }
     };
     // An empty input region makes every click pass through to the surface
     // below; the overlay never takes focus from the conversation. A layer
     // surface keeps receiving frames with an empty region, so this is the
     // click-through half on both paths.
     let _ = handle.update(cx, |_, window, _| window.set_input_region(Some(&[])));
-    cx.global_mut::<Overlay>().view = Some(view.downgrade());
-    let _ = WINDOW.set(handle);
+    {
+        let overlay = cx.global_mut::<Overlay>();
+        overlay.view = Some(view.downgrade());
+        overlay.view_entity = Some(view);
+    }
+    surfaces().push(handle);
+    #[cfg(target_os = "linux")]
+    if layered {
+        // Only the layer surface can be moved between outputs, and only its
+        // session has anything to ask (S6/T4).
+        cx.global_mut::<Overlay>().surface = Some(Surface { handle, display });
+        start_placement_watch(cx);
+    }
+}
+
+/// The output the layer surface opens on: the primary one, as far as this
+/// session can tell (the compositor picks when it cannot).
+fn requested_display(cx: &App) -> Option<DisplayId> {
+    #[cfg(target_os = "linux")]
+    {
+        primary_display_id(cx)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        None
+    }
 }
 
 /// The desktop-level overlay (S7): a wlr-layer-shell surface on the `overlay`
-/// layer, anchored to the top-left corner of the primary output, which the
-/// compositor draws on every workspace of that output — so the companion
-/// follows the user across workspace switches by construction instead of
-/// living in one workspace like a toplevel.
+/// layer, anchored to the top-left corner of `display`, which the compositor
+/// draws on every workspace of that output — so the companion follows the
+/// user across workspace switches by construction instead of living in one
+/// workspace like a toplevel. `view` recreates the surface that is already on
+/// screen on another output (S6/T4), keeping the character's state.
 ///
 /// `None` when this session cannot have one: the window is not a Wayland
-/// client (the app's default X11/XWayland mode, macOS, Windows) or the
-/// compositor lacks wlr-layer-shell. The caller then keeps the floating
-/// companion window, so voice never depends on the protocol.
-fn open_layer_surface(cx: &mut App) -> Option<(AnyWindowHandle, Entity<WaifuView>)> {
+/// client (macOS, Windows, or the X11 opt-out this fork documents as
+/// `GENTLE_SHELL_GPUI_WAYLAND=0`) or the compositor lacks wlr-layer-shell. The
+/// caller then keeps the floating companion window, so voice never depends on
+/// the protocol; the reason it could not is what it says out loud.
+fn open_layer_surface(
+    cx: &mut App,
+    display: Option<DisplayId>,
+    view: Option<Entity<WaifuView>>,
+) -> Result<(AnyWindowHandle, Entity<WaifuView>), String> {
     // The surface only exists where the window itself is a Wayland client.
-    // Nova runs GPUI on XWayland by default so the in-app browser can embed,
-    // and there `WindowKind::LayerShell` silently becomes a plain X11 window
-    // (verified live: the surface showed up in `niri msg windows` instead of
-    // `niri msg layers`), so the server is checked before trying, not after.
+    // Without one, `WindowKind::LayerShell` silently becomes a plain X11
+    // window (verified live before S8: the surface showed up in
+    // `niri msg windows` instead of `niri msg layers`), so the server is
+    // checked before trying, not after.
     let server = window_display_server();
     if server != Some(DisplayServer::Wayland) {
-        let reason = match server {
-            Some(DisplayServer::X11) => {
-                "X11: set GENTLE_SHELL_GPUI_WAYLAND=1 for the desktop overlay"
+        // Wayland is the default on a Wayland session (S8/T6), so landing
+        // here with a compositor at hand means the opt-out is set: the honest
+        // hint is what to unset, not what to set.
+        return Err(match server {
+            Some(DisplayServer::X11) if std::env::var_os("WAYLAND_DISPLAY").is_some() => {
+                "X11 through GENTLE_SHELL_GPUI_WAYLAND=0, which opts out of the \
+                 Wayland default: unset it for the desktop overlay"
+                    .to_string()
             }
-            _ => "no display server",
-        };
-        eprintln!(
-            "nova: waifu layer-shell unavailable ({reason}); using the floating companion window"
-        );
-        return None;
+            Some(_) => "no Wayland session".to_string(),
+            None => "no display server".to_string(),
+        });
     }
     let options = WindowOptions {
         // A layer surface is placed by `anchor` and `margin`; only the size
@@ -195,24 +276,18 @@ fn open_layer_surface(cx: &mut App) -> Option<(AnyWindowHandle, Entity<WaifuView
             keyboard_interactivity: KeyboardInteractivity::None,
             ..Default::default()
         }),
-        display_id: primary_display_id(cx),
+        display_id: display,
         focus: false,
         show: true,
         app_id: Some("dev.nova.app.waifu".into()),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WaifuView::new())) {
-        Ok(opened) => Some(opened),
-        Err(err) => {
-            // Loud on purpose: this session lost a desktop-level overlay, not
-            // just some window. Nothing is retried; the fallback below keeps
-            // the companion visible and voice working.
-            eprintln!(
-                "nova: waifu layer-shell unavailable ({err}); using the floating companion window"
-            );
-            None
-        }
-    }
+    let opened = gpui_kit::open_window(options, cx, move |_, cx| {
+        // The surface being recreated on another output keeps its view; a
+        // fresh one starts with the art loaded.
+        view.unwrap_or_else(|| cx.new(|_| WaifuView::new()))
+    });
+    opened.map_err(|err| err.to_string())
 }
 
 /// Today's companion window (T6/T3): one small, frameless, click-through
@@ -275,28 +350,49 @@ fn primary_display_id(cx: &App) -> Option<DisplayId> {
         // Reuse the T3 probe: it is the only source of "which output is the
         // primary one" this session offers (GPUI reports no primary display
         // on Wayland). Its rect then names the GPUI display by origin.
-        let primary = primary_output_rect()?;
-        let displays = cx.displays();
-        let rects: Vec<(i32, i32, i32, i32)> = displays
-            .iter()
-            .map(|display| {
-                let bounds = display.bounds();
-                (
-                    f32::from(bounds.origin.x).round() as i32,
-                    f32::from(bounds.origin.y).round() as i32,
-                    f32::from(bounds.size.width).round() as i32,
-                    f32::from(bounds.size.height).round() as i32,
-                )
-            })
-            .collect();
-        let index = primary_display_index(primary, &rects)?;
-        Some(displays[index].id())
+        let (x, y, _, _) = primary_output_rect()?;
+        display_at(cx, (x, y))
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cx;
         None
     }
+}
+
+/// The GPUI display whose origin is `(x, y)`, in layout pixels.
+///
+/// GPUI names displays by its own ids and never by the compositor's output
+/// names, so an output is matched by where it starts: that is the one thing
+/// both niri's IPC and RandR report for the same monitor (S6/T4).
+#[cfg(target_os = "linux")]
+fn display_at(cx: &App, (x, y): (i32, i32)) -> Option<DisplayId> {
+    let displays = cx.displays();
+    let rects: Vec<(i32, i32, i32, i32)> = displays.iter().map(display_rect).collect();
+    let index = primary_display_index((x, y, 0, 0), &rects)?;
+    Some(displays[index].id())
+}
+
+/// Where a GPUI display starts, in the same units niri's IPC uses.
+#[cfg(target_os = "linux")]
+fn display_origin(cx: &App, id: DisplayId) -> Option<(i32, i32)> {
+    let display = cx
+        .displays()
+        .into_iter()
+        .find(|display| display.id() == id)?;
+    let (x, y, _, _) = display_rect(&display);
+    Some((x, y))
+}
+
+#[cfg(target_os = "linux")]
+fn display_rect(display: &std::rc::Rc<dyn PlatformDisplay>) -> (i32, i32, i32, i32) {
+    let bounds = display.bounds();
+    (
+        f32::from(bounds.origin.x).round() as i32,
+        f32::from(bounds.origin.y).round() as i32,
+        f32::from(bounds.size.width).round() as i32,
+        f32::from(bounds.size.height).round() as i32,
+    )
 }
 
 /// The primary physical output's rect `(x, y, width, height)` in X screen
@@ -324,6 +420,283 @@ fn primary_output_rect() -> Option<(i32, i32, i32, i32)> {
         i32::from(monitor.width),
         i32::from(monitor.height),
     ))
+}
+
+/// How often the layer surface asks where it should be (S6). Two agreeing
+/// polls are needed before it moves, so a fullscreen window or its end is
+/// followed within two intervals — well inside the beat a person notices.
+#[cfg(target_os = "linux")]
+const PLACEMENT_POLL: Duration = Duration::from_millis(1_800);
+
+/// The output the overlay stands aside to while the focused workspace shows a
+/// fullscreen window: the user's own second monitor (S6, "moverse al monitor
+/// HDMI-A-1").
+#[cfg(target_os = "linux")]
+const DODGE_OUTPUT: &str = "HDMI-A-1";
+
+/// Keep the layer surface out of fullscreen windows' way (S6/T4): a timer
+/// that asks niri what the focused workspace holds, then moves the surface to
+/// `HDMI-A-1` or back to the pointer's output.
+///
+/// Started only where a layer surface exists and the session is niri's; a
+/// session without its socket keeps the placement it opened with, silently.
+#[cfg(target_os = "linux")]
+fn start_placement_watch(cx: &mut App) {
+    if std::env::var_os("NIRI_SOCKET").is_none_or(|socket| socket.is_empty()) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(PLACEMENT_POLL).await;
+            // Both reads block: they stay off the UI thread, which only gets
+            // the finished answer.
+            let (niri, pointer) = cx
+                .background_executor()
+                .spawn(async move { (niri::snapshot(), pointer_output()) })
+                .await;
+            let Some(niri) = niri else { continue };
+            cx.update(|cx| poll_placement(cx, &niri, pointer));
+        }
+    })
+    .detach();
+}
+
+/// One poll, on the GPUI thread: what niri and XWayland say, the debounced
+/// decision, and the move when it asks for one.
+#[cfg(target_os = "linux")]
+fn poll_placement(cx: &mut App, niri: &niri::Snapshot, pointer: Option<String>) {
+    let Some(surface) = cx.global::<Overlay>().surface else {
+        return;
+    };
+    // The focused workspace's own output decides what "fullscreen" means: a
+    // window's tile has to fill the monitor it is on.
+    let Some((workspace, output)) = niri.focused_workspace() else {
+        return;
+    };
+    let Some(size) = niri.size(output) else {
+        return;
+    };
+    let poll = PlacementPoll {
+        fullscreen: has_fullscreen_window(&niri.windows, workspace, size),
+        dodge: niri.origin(DODGE_OUTPUT),
+        pointer: pointer.as_deref().and_then(|name| niri.origin(name)),
+        current: surface
+            .display
+            .and_then(|display| display_origin(cx, display)),
+    };
+    let Some(target) = cx.global_mut::<Overlay>().placement.poll(poll) else {
+        return;
+    };
+    move_surface(cx, surface, target);
+}
+
+/// Move the layer surface to the output starting at `origin` (S6).
+///
+/// A wlr-layer-shell surface's output is fixed when it is created and GPUI has
+/// no re-target call, so the surface is recreated there with the same view and
+/// the old one closes — the character keeps its frames and blink phase, and
+/// the bridge is untouched. A move that cannot be made leaves the surface
+/// where it is: the companion is never lost to it.
+#[cfg(target_os = "linux")]
+fn move_surface(cx: &mut App, current: Surface, origin: (i32, i32)) {
+    let Some(display) = display_at(cx, origin) else {
+        return;
+    };
+    let Some(view) = cx.global::<Overlay>().view_entity.clone() else {
+        return;
+    };
+    let Ok((handle, _)) = open_layer_surface(cx, Some(display), Some(view)) else {
+        // The surface cannot be recreated here, so the old one stays: a move
+        // that fails never leaves the desktop without its companion.
+        eprintln!(
+            "nova: the waifu overlay could not move to another output ({display:?}); it stays where it is"
+        );
+        return;
+    };
+    // The new surface is click-through before it is shown over the old one.
+    let _ = handle.update(cx, |_, window, _| window.set_input_region(Some(&[])));
+    surfaces().push(handle);
+    cx.global_mut::<Overlay>().surface = Some(Surface {
+        handle,
+        display: Some(display),
+    });
+    let _ = current
+        .handle
+        .update(cx, |_, window, _| window.remove_window());
+    surfaces().retain(|surface| *surface != current.handle);
+}
+
+/// The name of the output the pointer is on, as XWayland reports both (S6).
+///
+/// niri's IPC has no pointer position (`Outputs`, `Workspaces`, `Windows`,
+/// `FocusedOutput` and the rest describe windows and focus, not the cursor),
+/// and `FocusedOutput` follows the keyboard, so X11 answers instead: XWayland
+/// runs beside a Wayland session and names its RandR monitors after the
+/// compositor's outputs. `None` where X is unreachable, which leaves the
+/// overlay where it is — S6's silent degradation.
+#[cfg(target_os = "linux")]
+fn pointer_output() -> Option<String> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr::ConnectionExt as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let screen = conn.setup().roots.get(screen_num)?;
+    let pointer = conn.query_pointer(screen.root).ok()?.reply().ok()?;
+    let monitors = conn
+        .randr_get_monitors(screen.root, true)
+        .ok()?
+        .reply()
+        .ok()?;
+    let (x, y) = (i32::from(pointer.root_x), i32::from(pointer.root_y));
+    let monitor = monitors.monitors.iter().find(|monitor| {
+        let (left, top) = (i32::from(monitor.x), i32::from(monitor.y));
+        let (width, height) = (i32::from(monitor.width), i32::from(monitor.height));
+        x >= left && x < left.saturating_add(width) && y >= top && y < top.saturating_add(height)
+    })?;
+    // RandR names a monitor with an atom, and XWayland's are the compositor's
+    // output names (`HDMI-A-1`, `DP-1`), which is what niri's IPC speaks too.
+    let name = conn.get_atom_name(monitor.name).ok()?.reply().ok()?;
+    String::from_utf8(name.name).ok()
+}
+
+/// niri's IPC, read only: one JSON request per line on the session's
+/// `$NIRI_SOCKET`, answered on the next line. Verified live against niri
+/// 26.04 (`"Outputs"` answers `{"Ok":{"Outputs":{"HDMI-A-1":{"name":…}}}`, and
+/// the same shape holds for `"Workspaces"` and `"Windows"`).
+#[cfg(target_os = "linux")]
+mod niri {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use gentle_core::waifu::PlacedWindow;
+    use serde::Deserialize;
+    use serde::de::DeserializeOwned;
+
+    /// The socket is local and niri answers at once; this only keeps a wedged
+    /// compositor from holding the poll.
+    const TIMEOUT: Duration = Duration::from_millis(800);
+
+    /// One poll's answer: the outputs, the focused workspace and every
+    /// window's tile.
+    pub(super) struct Snapshot {
+        outputs: HashMap<String, Output>,
+        focused: Option<(u64, String)>,
+        pub(super) windows: Vec<PlacedWindow>,
+    }
+
+    #[derive(Deserialize)]
+    struct Output {
+        logical: Logical,
+    }
+
+    #[derive(Deserialize)]
+    struct Logical {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    #[derive(Deserialize)]
+    struct Workspace {
+        id: u64,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        is_focused: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct Window {
+        #[serde(default)]
+        workspace_id: Option<u64>,
+        layout: Layout,
+    }
+
+    #[derive(Deserialize)]
+    struct Layout {
+        tile_size: (f64, f64),
+        window_offset_in_tile: (f64, f64),
+    }
+
+    impl Snapshot {
+        /// The focused workspace's id and the output it is on.
+        pub(super) fn focused_workspace(&self) -> Option<(u64, &str)> {
+            self.focused
+                .as_ref()
+                .map(|(id, output)| (*id, output.as_str()))
+        }
+
+        /// An output's top-left corner, in layout pixels.
+        pub(super) fn origin(&self, name: &str) -> Option<(i32, i32)> {
+            self.outputs.get(name).map(|output| {
+                (
+                    output.logical.x.round() as i32,
+                    output.logical.y.round() as i32,
+                )
+            })
+        }
+
+        /// An output's size, in layout pixels: what a fullscreen window's tile
+        /// on it is.
+        pub(super) fn size(&self, name: &str) -> Option<(f64, f64)> {
+            self.outputs
+                .get(name)
+                .map(|output| (output.logical.width, output.logical.height))
+        }
+    }
+
+    /// Ask the compositor where everything is. `None` when the session has no
+    /// niri, its socket refuses or an answer does not parse — every one of
+    /// those means "change nothing".
+    pub(super) fn snapshot() -> Option<Snapshot> {
+        let socket = std::env::var_os("NIRI_SOCKET")?;
+        let stream = UnixStream::connect(socket).ok()?;
+        stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+        stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+        let mut writer = stream.try_clone().ok()?;
+        let mut reader = BufReader::new(stream);
+        // One connection for the three reads: niri answers one request per
+        // line, in the order they arrive. Each answer tags its payload with
+        // the same name the request used (`{"Ok":{"Outputs":…}}`).
+        let outputs: HashMap<String, Output> = ask(&mut writer, &mut reader, "Outputs")?;
+        let workspaces: Vec<Workspace> = ask(&mut writer, &mut reader, "Workspaces")?;
+        let windows: Vec<Window> = ask(&mut writer, &mut reader, "Windows")?;
+        Some(Snapshot {
+            outputs,
+            focused: workspaces
+                .iter()
+                .find(|workspace| workspace.is_focused)
+                .and_then(|workspace| Some((workspace.id, workspace.output.clone()?))),
+            windows: windows
+                .into_iter()
+                .filter_map(|window| {
+                    Some(PlacedWindow {
+                        workspace_id: window.workspace_id?,
+                        tile: window.layout.tile_size,
+                        offset: window.layout.window_offset_in_tile,
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    /// Send one request and parse the payload it answers with, under the
+    /// `Ok` it succeeded with.
+    fn ask<T: DeserializeOwned>(
+        writer: &mut UnixStream,
+        reader: &mut BufReader<UnixStream>,
+        request: &str,
+    ) -> Option<T> {
+        writeln!(writer, "\"{request}\"").ok()?;
+        writer.flush().ok()?;
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let reply: serde_json::Value = serde_json::from_str(&line).ok()?;
+        serde_json::from_value(reply.get("Ok")?.get(request)?.clone()).ok()
+    }
 }
 
 /// Where NekoPix's four PNGs live: never in the repository.

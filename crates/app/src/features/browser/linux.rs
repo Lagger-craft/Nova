@@ -133,11 +133,14 @@ pub(super) fn host(window: &Window) -> Result<Host, String> {
         Ok(RawWindowHandle::Xcb(handle)) => handle.window.get() as c_ulong,
         Ok(RawWindowHandle::Xlib(handle)) => handle.window,
         _ => {
+            // Wayland is the default on a Wayland session (S8/T6), so this is
+            // what a user sees unless they opted out of it: the way back is
+            // the opt-out, not an opt-in.
             return Err(format!(
                 "The in-app browser needs X11, and this window is on Wayland \
-             ({0} is set, it runs under WSLg, or the session has no \
-             XWayland; {0}=0 keeps it on XWayland); the canvas opens in your \
-             browser.",
+             (the default on a Wayland session: {0}=0 keeps it on XWayland; \
+             it also happens under WSLg or where the session has no XWayland); \
+             the canvas opens in your browser.",
                 gentle_core::display_server::NATIVE_WAYLAND_ENV
             ));
         }

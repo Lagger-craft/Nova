@@ -119,9 +119,14 @@ The assistant also plays music, with `mpv` and `yt-dlp` installed: a question
 like "poné música de lofi" searches YouTube and plays the top result, while
 `NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
 playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
-track. One detached `mpv` serves the whole session on
+track. "Subí el volumen", "ponela al 40 %" and "silenciá la música" move that
+player's own volume (0–130, in steps of 15) or mute it; the app prepares and
+speaks the percentage that really ended up set, and it never touches the
+system volume. One detached `mpv` serves the whole session on
 `$XDG_RUNTIME_DIR/nova-mpv.sock`; without `mpv`, or with a playlist nobody
-configured, the assistant says so instead of pretending to play something.
+configured, the assistant says so instead of pretending to play something,
+and with nothing playing a volume command answers that instead of starting a
+player of its own.
 
 Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 (the bundle's license forbids redistributing the original files).

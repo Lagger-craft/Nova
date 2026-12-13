@@ -3,8 +3,9 @@
 //! [`round`] adds the shared, compacted session history, the configured
 //! system prompt with the current date and time, and the tools the model may
 //! call (`get_weather`, `web_search`, `play_music`, `play_playlist`,
-//! `music_stop`, `music_next`); their effects happen here, in a bounded loop,
-//! and the pure parsing and the texts live in `gentle_core::assistant`.
+//! `music_stop`, `music_next`, `music_volume`); their effects happen here, in
+//! a bounded loop, and the pure parsing and the texts live in
+//! `gentle_core::assistant`.
 
 use std::fmt;
 use std::io::Read as _;
@@ -563,6 +564,110 @@ impl Music {
         }
     }
 
+    /// The volume of this one player — never the system's. A bare "sube" or
+    /// "baja" reads the current percent first, and every answer carries the
+    /// number that really ended up set. Nothing is playing: an honest
+    /// sentence, and no player started just to change a volume.
+    fn volume(&self, arguments: &Value) -> String {
+        let deadline = Deadline::new();
+        match music::volume_call(arguments) {
+            music::VolumeCall::Unknown => music::volume_unknown_action(),
+            music::VolumeCall::MissingLevel => music::volume_missing_level(),
+            music::VolumeCall::Run(music::VolumeAction::Status) => self.volume_status(&deadline),
+            music::VolumeCall::Run(music::VolumeAction::Up) => {
+                self.step_volume(&deadline, music::VOLUME_STEP)
+            }
+            music::VolumeCall::Run(music::VolumeAction::Down) => {
+                self.step_volume(&deadline, -music::VOLUME_STEP)
+            }
+            music::VolumeCall::Run(music::VolumeAction::Set(level)) => {
+                self.set_volume(&deadline, level)
+            }
+            music::VolumeCall::Run(music::VolumeAction::Mute) => self.set_mute(&deadline, true),
+            music::VolumeCall::Run(music::VolumeAction::Unmute) => self.set_mute(&deadline, false),
+        }
+    }
+
+    /// `status`: the real volume, whether it is silenced, and the title when
+    /// the player names one worth speaking.
+    fn volume_status(&self, deadline: &Deadline) -> String {
+        let percent = match self.current_volume(deadline) {
+            Ok(percent) => percent,
+            Err(text) => return text,
+        };
+        // Both properties are cheap reads on the same live socket; a mute
+        // state it cannot read is reported as not silenced rather than as an
+        // error, since the volume it did read is the answer.
+        let muted = match self.ask(deadline, 2, &music::mute_state_request(2)) {
+            Ok(Answer::Done(data)) => music::data_muted(data.as_ref()),
+            _ => None,
+        };
+        let title = music::resolved_title(self.title(deadline, 3));
+        music::volume_status(percent, muted.unwrap_or(false), title.as_deref())
+    }
+
+    /// `set`: one request, with the percent clamped the same way the builder
+    /// clamps it, so the sentence names what the player really got.
+    fn set_volume(&self, deadline: &Deadline, percent: f64) -> String {
+        let percent = music::clamp_volume(percent);
+        let request = music::volume_request(1, percent);
+        match self.ask(deadline, 1, &request) {
+            Ok(Answer::Done(_)) => music::volume_set(percent),
+            Ok(Answer::Failed(detail)) => music::failed(&detail),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Dead(_)) => music::nothing_playing(),
+        }
+    }
+
+    /// `up`/`down`: read the current percent, step it, set the result. A bare
+    /// "sube" has no number to work with, so the read is the whole point.
+    fn step_volume(&self, deadline: &Deadline, delta: f64) -> String {
+        let percent = match self.current_volume(deadline) {
+            Ok(percent) => percent,
+            Err(text) => return text,
+        };
+        let target = music::stepped_volume(percent, delta);
+        let request = music::volume_request(2, target);
+        match self.ask(deadline, 2, &request) {
+            Ok(Answer::Done(_)) => music::volume_set(target),
+            Ok(Answer::Failed(detail)) => music::failed(&detail),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Dead(_)) => music::nothing_playing(),
+        }
+    }
+
+    /// `mute`/`unmute`: the player's own `mute` property, which leaves every
+    /// other program's audio alone.
+    fn set_mute(&self, deadline: &Deadline, muted: bool) -> String {
+        let request = music::mute_request(1, muted);
+        match self.ask(deadline, 1, &request) {
+            Ok(Answer::Done(_)) => {
+                if muted {
+                    music::muted()
+                } else {
+                    music::unmuted()
+                }
+            }
+            Ok(Answer::Failed(detail)) => music::failed(&detail),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Dead(_)) => music::nothing_playing(),
+        }
+    }
+
+    /// The percent the live player is at, or the sentence that says why there
+    /// is none to read.
+    fn current_volume(&self, deadline: &Deadline) -> Result<f64, String> {
+        let request = music::get_volume_request(1);
+        match self.ask(deadline, 1, &request) {
+            Ok(Answer::Done(data)) => {
+                music::data_volume(data.as_ref()).ok_or_else(music::volume_unreadable)
+            }
+            Ok(Answer::Failed(detail)) => Err(music::failed(&detail)),
+            Err(ExchangeError::Timeout) => Err(music::timeout()),
+            Err(ExchangeError::Dead(_)) => Err(music::nothing_playing()),
+        }
+    }
+
     fn next(&self) -> String {
         let deadline = Deadline::new();
         let before = match self.ask(&deadline, 1, &music::title_request(1)) {
@@ -758,6 +863,7 @@ impl AssistantTools {
             music::TOOL_PLAY_PLAYLIST => self.music.play_playlist(),
             music::TOOL_MUSIC_STOP => self.music.stop(),
             music::TOOL_MUSIC_NEXT => self.music.next(),
+            music::TOOL_MUSIC_VOLUME => self.music.volume(arguments),
             other => assistant::unknown_tool(other),
         }
     }
@@ -1319,6 +1425,7 @@ mod tests {
                 "play_playlist",
                 "music_stop",
                 "music_next",
+                "music_volume",
             ]
         );
         let messages = json["messages"].as_array().unwrap();
@@ -1522,7 +1629,11 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|part| part.as_str().unwrap().to_owned())
+                    // A volume is a JSON number, not a string like the rest.
+                    .map(|part| match part {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    })
                     .collect()
             })
             .collect()
@@ -1855,6 +1966,243 @@ mod tests {
         assert_eq!(answer, music::spawn_failed("permission denied"));
     }
 
+    // ---- music volume (S4/T5): the same fake player ---------------------
+
+    #[test]
+    fn volume_up_reads_the_current_level_then_sets_the_next_one() {
+        // mpv really answered `{"data":120.000000,...}` here.
+        let (music, requests, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(120.0)))),
+                Ok(Answer::Done(None)),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_MUSIC_VOLUME,
+            &serde_json::json!({ "action": "up" }),
+        );
+
+        // A bare "sube" reads before it writes, and the sentence carries the
+        // clamped percent the player really got.
+        assert_eq!(answer, music::volume_set(130.0));
+        assert_eq!(
+            commands(&requests),
+            vec![
+                vec!["get_property".to_owned(), "volume".to_owned()],
+                vec![
+                    "set_property".to_owned(),
+                    "volume".to_owned(),
+                    "130".to_owned()
+                ],
+            ]
+        );
+        // The volume is the shared player's; nothing new was started.
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn volume_down_from_five_lands_on_zero() {
+        let (music, requests, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(5.0)))),
+                Ok(Answer::Done(None)),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_MUSIC_VOLUME,
+            &serde_json::json!({ "action": "down" }),
+        );
+
+        assert_eq!(answer, music::volume_set(0.0));
+        assert_eq!(
+            commands(&requests)[1],
+            vec![
+                "set_property".to_owned(),
+                "volume".to_owned(),
+                "0".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn volume_set_only_sets_and_reports_the_clamped_number() {
+        let (music, requests, _) = music_with(None, true, true, vec![Ok(Answer::Done(None))]);
+        let answer = tools_with(music).run(
+            music::TOOL_MUSIC_VOLUME,
+            &serde_json::json!({ "action": "set", "level": 40 }),
+        );
+        assert_eq!(answer, music::volume_set(40.0));
+        // A concrete level needs no read: one request, the set itself.
+        assert_eq!(
+            commands(&requests),
+            vec![vec![
+                "set_property".to_owned(),
+                "volume".to_owned(),
+                "40".to_owned()
+            ]]
+        );
+
+        // Above what mpv accepts it is clamped, and the model is told the
+        // number that was really set so it can speak it.
+        let (music, requests, _) = music_with(None, true, true, vec![Ok(Answer::Done(None))]);
+        let answer = tools_with(music).run(
+            music::TOOL_MUSIC_VOLUME,
+            &serde_json::json!({ "action": "set", "level": 150 }),
+        );
+        assert_eq!(answer, "Música: volumen al 130 %.");
+        assert_eq!(commands(&requests)[0][2], "130");
+    }
+
+    #[test]
+    fn volume_status_reports_the_level_the_mute_state_and_the_title() {
+        let (music, requests, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(60.0)))),
+                Ok(Answer::Done(Some(serde_json::json!(false)))),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_MUSIC_VOLUME,
+            &serde_json::json!({ "action": "status" }),
+        );
+
+        assert_eq!(answer, music::volume_status(60.0, false, Some(TITLE)));
+        assert_eq!(
+            commands(&requests)[..2],
+            [
+                vec!["get_property".to_owned(), "volume".to_owned()],
+                vec!["get_property".to_owned(), "mute".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn volume_mute_and_unmute_set_the_property() {
+        for (action, muted, text) in [
+            ("mute", true, music::muted()),
+            ("unmute", false, music::unmuted()),
+        ] {
+            let (music, requests, _) = music_with(None, true, true, vec![Ok(Answer::Done(None))]);
+            let answer = tools_with(music).run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": action }),
+            );
+            assert_eq!(answer, text, "{action}");
+            assert_eq!(
+                commands(&requests),
+                vec![vec![
+                    "set_property".to_owned(),
+                    "mute".to_owned(),
+                    muted.to_string()
+                ]],
+                "{action}"
+            );
+        }
+    }
+
+    #[test]
+    fn volume_with_nothing_playing_says_so_and_starts_nothing() {
+        for action in [
+            serde_json::json!({ "action": "status" }),
+            serde_json::json!({ "action": "up" }),
+            serde_json::json!({ "action": "set", "level": 40 }),
+            serde_json::json!({ "action": "mute" }),
+        ] {
+            let (music, _, spawns) = music_with(
+                None,
+                true,
+                true,
+                vec![Err(ExchangeError::Dead("no such file".into()))],
+            );
+            let answer = tools_with(music).run(music::TOOL_MUSIC_VOLUME, &action);
+            // Never a new player to raise the volume of: the honest sentence.
+            assert_eq!(answer, music::nothing_playing(), "{action}");
+            assert!(spawns.borrow().is_empty(), "{action}");
+        }
+    }
+
+    #[test]
+    fn a_hanging_or_unreadable_player_is_a_sentence() {
+        let (music, _, spawns) = music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": "up" })
+            ),
+            music::timeout()
+        );
+        assert!(spawns.borrow().is_empty());
+
+        // A reply without a number is nothing to report as a volume.
+        let (music, requests, _) = music_with(
+            None,
+            true,
+            true,
+            vec![Ok(Answer::Done(Some(serde_json::json!("mucho"))))],
+        );
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": "status" })
+            ),
+            music::volume_unreadable()
+        );
+        assert_eq!(commands(&requests).len(), 1);
+
+        // mpv's own refusal is repeated instead of guessed around.
+        let (music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![Ok(Answer::Failed(
+                "unsupported format for accessing property".to_owned(),
+            ))],
+        );
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": "set", "level": 40 })
+            ),
+            music::failed("unsupported format for accessing property")
+        );
+    }
+
+    #[test]
+    fn volume_arguments_are_read_before_any_request() {
+        let (music, requests, spawns) = music_with(None, true, true, Vec::new());
+        let tools = tools_with(music);
+        assert_eq!(
+            tools.run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": "set" })
+            ),
+            music::volume_missing_level()
+        );
+        assert_eq!(
+            tools.run(
+                music::TOOL_MUSIC_VOLUME,
+                &serde_json::json!({ "action": "subir" })
+            ),
+            music::volume_unknown_action()
+        );
+        assert_eq!(
+            tools.run(music::TOOL_MUSIC_VOLUME, &serde_json::json!({})),
+            music::volume_unknown_action()
+        );
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
     /// Live check of the tool path a round uses, without a model and without
     /// a microphone: `cargo test -p nova --bins --locked -- --ignored live_tools`.
     #[test]
@@ -1944,6 +2292,96 @@ mod tests {
         }
         // And a stop with nothing of ours playing says exactly that.
         assert_eq!(music.stop(), music::nothing_playing());
+    }
+
+    /// Live check of the volume path against the real player, without a model
+    /// and without a microphone: `cargo test -p nova --bins --locked --
+    /// --ignored live_music_volume`. It plays a few seconds of audio from
+    /// YouTube, at 40 % and muted almost at once, and stops what it started.
+    #[test]
+    #[ignore = "live: starts a real mpv that searches YouTube and plays audio"]
+    fn live_music_volume_moves_and_mutes_the_real_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = Music {
+            socket: music::socket_path(dir.path()),
+            playlist: music::resolve_playlist(|_| None),
+            player: player_binary(),
+            downloader: downloader_binary(),
+            io: Player {
+                spawn: Rc::new(spawn_detached),
+                exchange: Rc::new(exchange),
+            },
+        };
+        assert!(
+            music.player.is_some() && music.downloader.is_some(),
+            "mpv and yt-dlp have to be installed for this check"
+        );
+
+        // No playlist configured, exactly like the S4 flow.
+        assert_eq!(music.play_playlist(), music::playlist_not_configured());
+
+        let started = music.play_search(&serde_json::json!({ "query": "lofi" }));
+        eprintln!("nova: {started}");
+        assert!(started.starts_with("Música: "), "{started}");
+
+        // The socket binds a moment after the spawn, and a search answers
+        // `ytsearch1:lofi` until yt-dlp resolves the track: wait for a title
+        // the assistant would speak before touching the volume.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut title = None;
+        while Instant::now() < deadline {
+            title = music::resolved_title(music.title(&Deadline::new(), 1));
+            if title.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        eprintln!("nova: title {title:?}");
+        assert!(title.is_some(), "mpv should name what it plays");
+
+        // Set: the real property takes the number, and the sentence carries it.
+        let set = music.volume(&serde_json::json!({ "action": "set", "level": 40 }));
+        eprintln!("nova: {set}");
+        assert_eq!(set, music::volume_set(40.0));
+
+        let muted = music.volume(&serde_json::json!({ "action": "mute" }));
+        eprintln!("nova: {muted}");
+        assert_eq!(muted, music::muted());
+
+        // Status reads the real property: 40 and silenced.
+        let status = music.volume(&serde_json::json!({ "action": "status" }));
+        eprintln!("nova: {status}");
+        assert_eq!(status, music::volume_status(40.0, true, title.as_deref()));
+
+        let unmuted = music.volume(&serde_json::json!({ "action": "unmute" }));
+        eprintln!("nova: {unmuted}");
+        assert_eq!(unmuted, music::unmuted());
+
+        // One bare step up from 40 is the real 55, read from the player.
+        let up = music.volume(&serde_json::json!({ "action": "up" }));
+        eprintln!("nova: {up}");
+        assert_eq!(up, music::volume_set(55.0));
+
+        let stopped = music.stop();
+        eprintln!("nova: {stopped}");
+        assert_eq!(stopped, music::stopped(title.as_deref()));
+
+        // `--idle=no`: the instance exits with the track, so the socket goes.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match music.ask(&Deadline::new(), 1, &music::title_request(1)) {
+                Err(ExchangeError::Dead(_)) => break,
+                other => eprintln!("nova: still exiting ({other:?})"),
+            }
+            assert!(Instant::now() < deadline, "mpv did not exit after stop");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // And with the player gone, the volume tool says so instead of
+        // starting a new one.
+        assert_eq!(
+            music.volume(&serde_json::json!({ "action": "up" })),
+            music::nothing_playing()
+        );
     }
 
     #[test]

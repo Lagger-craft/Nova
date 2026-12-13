@@ -34,6 +34,11 @@ push-to-talk hotkey and the waifu overlay are in; the conversational round
 - **Local voice** — speech to text through `voxtype` (sherpa-onnx) and text to
   speech through Kokoro ONNX with espeak-ng phonemes; opt-out with
   `NOVA_VOICE=0`.
+- **Remote speech when configured** — with `ELEVENLABS_API_KEY` in the app's
+  environment, replies are spoken by ElevenLabs (`NOVA_ELV_VOICE`,
+  `NOVA_ELV_MODEL`) and the mouth follows the returned audio; a failed call
+  falls back to Kokoro and says why on the console. Without a key nothing
+  changes: Kokoro speaks.
 - **Voice round tools** — every `SUPER+Z` round tells the model the current
   local date and time, and offers it two keyless tools: `get_weather`
   (Open-Meteo, for the city in `NOVA_WEATHER_CITY`: now, feels-like, wind and
@@ -89,6 +94,18 @@ The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
 It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
 (`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
 `NOVA_VOICE=0` to run without any of the programs above.
+
+Reply speech can come from ElevenLabs instead: export
+`ELEVENLABS_API_KEY` where the app's environment is set (the same
+`~/.config/nova/api.env` the wrapper sources) and it speaks every reply, with
+`NOVA_ELV_VOICE` (default `EXAVITQu4vr4xnSDxMaL`) and `NOVA_ELV_MODEL`
+(default `eleven_multilingual_v2`) picking the voice and model. The key only
+needs the **Text to Speech** permission — Nova never lists voices, so the
+voice id is configuration. Kokoro stays installed as the fallback: without a
+key, or when an ElevenLabs call fails, the same reply is spoken locally and
+the failure is printed (`nova: elevenlabs speech failed (…); using kokoro`).
+No `ffmpeg` is needed either way: ElevenLabs answers raw 22.05 kHz PCM that
+the app wraps as a WAV itself.
 
 Weather questions need a city: set `NOVA_WEATHER_CITY` where the app's own
 environment is set, for example `NOVA_WEATHER_CITY="Santiago de Chile"`. It is

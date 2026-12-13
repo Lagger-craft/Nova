@@ -303,6 +303,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_envelope_frame_is_measured_at_kokoro_rate() {
+        // T2 routes the mouth through a shared frame window: Kokoro's timing
+        // must stay what it was before the remote voice existed.
+        assert_eq!(SAMPLE_RATE, 24_000);
+        assert_eq!(envelope_frame_ms(), 21);
+    }
+
+    #[test]
     fn trim_silence_removes_leading_and_trailing_silence() {
         let mut samples = vec![0.0; 4096];
         samples.extend((0..4096).map(|i| (i as f32 / 4096.0).sin()));

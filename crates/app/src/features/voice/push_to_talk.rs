@@ -18,7 +18,7 @@ use gentle_core::hotkey::{HotkeyAction, HotkeyEvent, PushToTalk};
 use gentle_core::voice::{VoiceError, config_from_env};
 use gpui_kit::App;
 
-use super::{kokoro, stt, turn};
+use super::{elevenlabs, kokoro, stt, turn};
 use crate::features::waifu;
 
 /// The transcript of the last completed round, for T7 to consume.
@@ -392,21 +392,52 @@ fn publish_failure(notice: VoiceOutcome) {
     publish(notice);
 }
 
-/// Speak while the envelope drives the mouth; the speaking state starts
-/// only once synthesis is done (so the mouth never leads the voice) and is
-/// cleared even when synthesis or playback fails.
+/// Speak the reply: ElevenLabs when a key is configured, Kokoro otherwise.
+/// Both of them publish the amplitude envelope of the samples they are about
+/// to play, so the mouth follows whichever voice spoke. A failing ElevenLabs
+/// call says why on the console and falls back to Kokoro instead of going
+/// silent. Without a key nothing changes: Kokoro speaks, exactly as today.
 fn speak_reply(reply: &str) {
+    if let Some(config) = elevenlabs::config_from_env() {
+        match elevenlabs::synthesize(&config, reply) {
+            Ok(samples) => {
+                // The mouth opens with the audio, not through the fetch.
+                open_mouth(elevenlabs::envelope_frame_ms(), &samples);
+                if let Err(err) = elevenlabs::play(&samples) {
+                    eprintln!("nova: speech failed: {err}");
+                }
+                waifu::set_speaking(false);
+                return;
+            }
+            Err(failure) => {
+                eprintln!("{}", remote_failure(&failure));
+            }
+        }
+    }
     let tts = kokoro::KokoroTTS::new();
     let played = tts.speak_with(reply, |samples| {
         // Synthesis just finished: open the mouth together with the audio
         // instead of flapping it through the whole synthesis delay.
-        waifu::set_speaking(true);
-        waifu::set_speech_envelope(kokoro::envelope_frame_ms(), kokoro::frame_levels(samples));
+        open_mouth(kokoro::envelope_frame_ms(), samples);
     });
     if let Err(err) = played {
         eprintln!("nova: speech failed: {err}");
     }
     waifu::set_speaking(false);
+}
+
+/// Speaking plus its real amplitude timeline: the same frame/hop window for
+/// both voices, measured at each one's sample rate.
+fn open_mouth(frame_ms: u64, samples: &[f32]) {
+    waifu::set_speaking(true);
+    waifu::set_speech_envelope(frame_ms, kokoro::frame_levels(samples));
+}
+
+/// The console line a failed remote call prints before Kokoro speaks the same
+/// reply: the reason is the classifier's own words (status and fixed phrases,
+/// never the server's body), and it says which voice takes over.
+fn remote_failure(failure: &gentle_core::voice::elevenlabs::SpeechFailure) -> String {
+    format!("nova: elevenlabs speech failed ({failure}); using kokoro")
 }
 
 /// The round's WAV: one stable path in the runtime dir, so each round
@@ -493,6 +524,22 @@ mod tests {
                 key: "voice.notice.llm_failed",
                 detail: "connection refused".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn a_failed_remote_call_is_reported_before_kokoro_takes_over() {
+        let line = remote_failure(&gentle_core::voice::elevenlabs::SpeechFailure::new(
+            Some(401),
+            "HTTP 401 (unauthorized — ELEVENLABS_API_KEY must have the Text to Speech permission)",
+        ));
+        assert_eq!(
+            line,
+            "nova: elevenlabs speech failed (HTTP 401 (unauthorized — ELEVENLABS_API_KEY must have the Text to Speech permission)); using kokoro"
+        );
+        assert!(
+            line.contains("using kokoro"),
+            "the reply is never left silent: {line}"
         );
     }
 

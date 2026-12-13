@@ -8,6 +8,7 @@
 // T5's push-to-talk hotkey now drives recording through `push_to_talk`.
 #![allow(dead_code)]
 
+pub mod elevenlabs;
 pub mod espeak;
 pub mod kokoro;
 pub mod player;

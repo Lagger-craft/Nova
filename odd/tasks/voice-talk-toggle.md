@@ -125,6 +125,11 @@ T8 — Parent wires the one core call the writer cannot edit (turn.rs:135 build_
 parameter is added), sets any config.toml line, rebuilds release, and re-runs the live voice
 tap to confirm the round replies instead of erroring. Route: parent. Commit: — (folded into
 T7's commit or a follow-up on the same unit).
+T7+T8 — DONE (6bba26fd): core `headers` map + per-process `x-opencode-session` on the
+opencode.ai host; parent applied the three turn.rs edits (`process_session_id()` at
+build_request :135, `headers: Default::default()` at the test literal :257, `None` 7th arg
+:272). Full workspace green: clippy -D 0, cargo test 2671 passed / 0 failed, fmt clean,
+check-locales unchanged. Final release rebuilt for the user's voice tap.
 
 ## Log
 

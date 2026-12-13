@@ -6,6 +6,17 @@ happening now, and to stop sounding robotic.
 
 ## Specs
 
+S3 — (user verbatim, 2026-12-13) "Se puede integrar de que busque musica o coloque una
+playlist que yo tenga fija con una url?" The voice assistant gains music: (a) `play_music`
+— search query → mpv plays the top YouTube result (yt-dlp, already installed + configured
+with `--js-runtimes node`); (b) `play_playlist` — the user's fixed playlist URL from
+`NOVA_MUSIC_PLAYLIST` (api.env→wrapper, same key as the others); (c) `music_stop` /
+`music_next` via the mpv IPC socket. One shared detached mpv instance (`--no-video
+--force-window=no --no-terminal --input-ipc-server=$XDG_RUNTIME_DIR/nova-mpv.sock`), tool
+results return what started (title) so the model can speak it; missing binaries or spawn
+failures degrade to a sentence for the model, never a broken round. The in-app gentle-stream
+synth is NOT this feature (and not installed here).
+
 S1 — User verbatim: "faltaria es que pueda usar internet para buscar informacion y pueda
 acceder al reloj y clima, cosas basicas del sistema para poder preguntarle al rededor de
 eso." The voice round must support tool calls, executed locally, with answers spoken:
@@ -48,6 +59,12 @@ writer, Risk: item 6. Commit: 1.
 T3 — Rebuild, install, user live test (weather question, "qué hora es", "buscá X", voice
 quality). Route: parent. Commit: —
 
+T4 — Music tools per S3 (core: ipc socket command builders + mpv argv + result parsers pure
+in `gentle_core::assistant::music`; app: detached spawn + ipc one-liners over
+$XDG_RUNTIME_DIR; tool specs extended in turn.rs dispatch). Live proof: play lofi, verify
+running via playerctl, stop via ipc, playlist env unset → honest sentence. Route: writer,
+Risk: items 4 (detached process lifecycle) + 6. Commit: 1.
+
 ## Log
 
 L1 — Original request verbatim (2026-12-13): the S1 quote. Context: voice toggle feature
@@ -66,3 +83,7 @@ probed live); envelope built from EL samples (23ms frames) so the mouth lip-sync
 to Kokoro loud on any failure; key never logged (echo-proof test). Writer disclosed one
 unrelated stt flake (did not reproduce in three later full runs). Audible playback = T3 with
 the user.
+L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by the parent:
+yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
+(node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already
+installed. The playlist URL itself still pending from the user (NOVA_MUSIC_PLAYLIST).

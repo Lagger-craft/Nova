@@ -200,6 +200,11 @@ DISCLOSED SIDE EFFECT: the quit-path probe sent close requests to ALL dev.gentle
 windows including the user's Gentle Shell (it did not close; writer acknowledged the missing
 pid filter). Pending: final release build → parent live spot-check (dodge+toggle) → user
 test (T2) → close feature.
+L16 — FEATURE CLOSED: user confirmed live: "Funciona el voice" (tap/tap round answers with
+Kokoro voice). All S1-S9 verified by tests + live runs; the fullscreen-dodge remains proven
+by T4 writer's four live runs (parent re-runs inconclusive on CLI slips, L14). Follow-ups
+moved to odd/tasks/assistant-tools-and-voice.md (voice quality → ElevenLabs; knowledge →
+tools).
 L15 — User report verbatim: "Al hablar en la interfaz me dice error 400 de que hubo un
 problema entre el mensaje y el proveedor de opencode." Diagnosis by parent with LIVE curl
 against the provider (key never printed): POST /chat/completions WITHOUT

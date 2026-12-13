@@ -6,6 +6,13 @@ happening now, and to stop sounding robotic.
 
 ## Specs
 
+S4 — (user verbatim, 2026-12-13) "Falta configurar para que pueda manipular el volumen de la
+musica." Voice gains music volume control over the SAME shared mpv IPC socket: `music_volume`
+(percent 0-130 → set_property volume; bare "sube/baja" handled by the model against the
+current value, which the tool reports back) and mute/unmute (`set_property mute`). Answers
+only this music instance — never PulseAudio/Portal system volume. No player running →
+honest "no hay música sonando" sentence.
+
 S3 — (user verbatim, 2026-12-13) "Se puede integrar de que busque musica o coloque una
 playlist que yo tenga fija con una url?" The voice assistant gains music: (a) `play_music`
 — search query → mpv plays the top YouTube result (yt-dlp, already installed + configured
@@ -91,6 +98,8 @@ playlist): exact argv → socket → media-title "ella no me da problemas | Pari
 Problemas(Letra/Lyrics)", clean stop. Known: playerctl sees nothing (mpv-mpris not
 installed — installable later for desktop media keys); a single-entry playlist answers
 honest "no hay otra pista" to next.
+L7 — User adds S4 (voice music volume). Dispatched as T5: one new tool (+mute semantics
+inside it) on the existing socket layer; final build+install by the parent afterwards.
 L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by the parent:
 yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
 (node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already

@@ -166,3 +166,15 @@ reaching it now means the opt-out was set, so the honest advice is unset/`=1` se
 (2) crates/app/src/features/browser/linux.rs gives the stale "why Wayland" explanation
 (X11-default era). Side effect noted: during T6 live runs the user's focused Firefox
 window disappeared; unconfirmed causation, logged for honesty.
+L13 — T4 (29af158a core machine + 18dda6e9 app wiring; spot 20/20 gentle-core waifu) done
+with four LIVE proofs: dodge to HDMI-A-1 at t≈2.3s behind own foot --fullscreen; return to
+the pointer's output ~2.7s after close; 0.6s fullscreen flapping → zero moves; Part-0
+opt-out log reworded. Live-detected IPC bug (dropped inner "Ok" variant key) fixed and
+re-verified. Key facts: niri 26.04 IPC has NO fullscreen field → geometry rule (tile ==
+output logical size, zero offset; false-positive only with gaps=0+borders off); pointer
+output via XWayland QueryPointer (niri reports keyboard focus only); moves recreate the
+layer surface (SURFACES set replaces WINDOW OnceLock; same view entity remounted).
+DISCLOSED SIDE EFFECT: the quit-path probe sent close requests to ALL dev.gentle-shell.gpui
+windows including the user's Gentle Shell (it did not close; writer acknowledged the missing
+pid filter). Pending: final release build → parent live spot-check (dodge+toggle) → user
+test (T2) → close feature.

@@ -12,6 +12,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
+/// OpenCode's gateway rejects a request without it (HTTP 400
+/// `MissingSessionID`), and the direct path has no agent session to borrow
+/// the value from (a Pi agent tab sends its own).
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+const OPENCODE_HOST: &str = "opencode.ai";
 const DEFAULT_SYSTEM_PROMPT: &str =
     "You are Nova, a personal assistant. Always respond in Spanish.";
 
@@ -86,6 +91,10 @@ pub struct ProviderConfig {
     pub api_style: ApiStyle,
     pub api_key_env: String,
     pub default_model: String,
+    /// Extra request headers from `[providers.<name>.headers]`, in name order.
+    /// Sent after the dialect's own headers, so a repeated name replaces the
+    /// one Nova would send (see [`build_request`]).
+    pub headers: BTreeMap<String, String>,
 }
 
 /// Parsed and validated Ana config.
@@ -119,6 +128,10 @@ struct RawProvider {
     api_key_env: String,
     #[serde(default)]
     default_model: String,
+    /// `[providers.<name>.headers]`: routing or vendor headers the provider
+    /// needs and Nova cannot know. Never holds a secret.
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
 }
 
 fn default_api_style() -> ApiStyle {
@@ -169,6 +182,15 @@ impl Config {
                     "provider '{name}': base_url is required"
                 )));
             }
+            if provider
+                .headers
+                .keys()
+                .any(|header| header.trim().is_empty())
+            {
+                return Err(LlmError::new(format!(
+                    "provider '{name}': header name cannot be empty"
+                )));
+            }
             providers.insert(
                 name,
                 ProviderConfig {
@@ -176,6 +198,7 @@ impl Config {
                     api_style: provider.api_style,
                     api_key_env: provider.api_key_env,
                     default_model: provider.default_model,
+                    headers: provider.headers,
                 },
             );
         }
@@ -355,7 +378,93 @@ fn auth_headers(api_key: Option<&str>, anthropic: bool) -> Vec<(String, String)>
     headers
 }
 
+/// Append the provider's own `[providers.<name>.headers]` after the dialect's.
+/// A name Nova already sends is overridden in place, so exactly one value of
+/// each name reaches the provider and the user's value is the one that lands.
+fn with_configured_headers(
+    mut headers: Vec<(String, String)>,
+    configured: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    for (name, value) in configured {
+        match headers
+            .iter_mut()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            Some((_, existing_value)) => *existing_value = value.clone(),
+            None => headers.push((name.clone(), value.clone())),
+        }
+    }
+    headers
+}
+
+/// A per-process identity for the direct (non-agent-tab) LLM path.
+///
+/// Generated once and reused for the whole process: providers that route by
+/// session need a value that stays the same across rounds but differs from
+/// another Nova's. It is never persisted and never derived from the machine.
+pub fn process_session_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        std::process::id().hash(&mut hasher);
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    })
+}
+
+/// The host of a base URL, lower-cased: no scheme, user info, port or path.
+fn url_host(url: &str) -> Option<String> {
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = authority.split(['/', '?', '#']).next().unwrap_or(authority);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(bracketed),
+        None => host_port.split(':').next().unwrap_or(host_port),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether `base_url` points at OpenCode's own gateway. A self-hosted proxy
+/// that happens to speak the same protocol is not touched.
+fn is_opencode_host(base_url: &str) -> bool {
+    url_host(base_url)
+        .is_some_and(|host| host == OPENCODE_HOST || host.ends_with(&format!(".{OPENCODE_HOST}")))
+}
+
+/// The session header OpenCode requires, unless the provider configures its
+/// own value for it.
+fn session_headers(provider: &ProviderConfig, session: Option<&str>) -> Vec<(String, String)> {
+    let Some(session) = session.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Vec::new();
+    };
+    if !is_opencode_host(&provider.base_url)
+        || provider
+            .headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(OPENCODE_SESSION_HEADER))
+    {
+        return Vec::new();
+    }
+    vec![(OPENCODE_SESSION_HEADER.into(), format!("nova-{session}"))]
+}
+
 /// Build the endpoint, headers and JSON body for one provider dialect.
+///
+/// The provider's configured `headers` come last, so they can override the
+/// dialect's own (an `x-api-key` of your own, a different `anthropic-version`);
+/// with none configured the request is exactly what Nova always sent.
+///
+/// `session` is the caller's per-process identity ([`process_session_id`]).
+/// On an OpenCode host and with no `x-opencode-session` configured it is sent
+/// as `nova-<session>`, because that gateway refuses a request without one;
+/// every other host, and every caller that passes `None`, gets nothing extra.
 pub fn build_request(
     provider: &ProviderConfig,
     api_key: Option<&str>,
@@ -363,6 +472,7 @@ pub fn build_request(
     model: &str,
     system: Option<&str>,
     tools: Option<&[Value]>,
+    session: Option<&str>,
 ) -> Request {
     let base = provider.base_url.trim_end_matches('/');
     let anthropic = provider.api_style == ApiStyle::Anthropic;
@@ -390,6 +500,8 @@ pub fn build_request(
     if let Some(tools) = tools.filter(|specs| !specs.is_empty()) {
         body["tools"] = json!(tools);
     }
+    let mut headers = with_configured_headers(auth_headers(api_key, anthropic), &provider.headers);
+    headers.extend(session_headers(provider, session));
     Request {
         method: "POST",
         url: if anthropic {
@@ -397,7 +509,7 @@ pub fn build_request(
         } else {
             format!("{base}/chat/completions")
         },
-        headers: auth_headers(api_key, anthropic),
+        headers,
         body,
     }
 }
@@ -712,6 +824,19 @@ api_key_env = "ANTHROPIC_API_KEY"
 default_model = "claude"
 "#;
 
+    const HEADERS: &str = r#"
+default_provider = "oc"
+
+[providers.oc]
+base_url = "https://opencode.ai/zen/go/v1"
+api_key_env = "OPENCODE_API_KEY"
+default_model = "mimo"
+
+[providers.oc.headers]
+"x-opencode-session" = "nova-test"
+"HTTP-Referer" = "https://nova.example"
+"#;
+
     fn parsed() -> Config {
         Config::parse(TEXT).expect("valid config")
     }
@@ -789,6 +914,14 @@ default_model = "claude"
                 "base_url = [1, 2]",
             ),
             TEXT.replace("api_key_env = \"\"", "api_key_env = false"),
+            TEXT.replace(
+                "default_model = \"qwen3:8b\"",
+                "default_model = \"qwen3:8b\"\nheaders = 3",
+            ),
+            TEXT.replace(
+                "default_model = \"qwen3:8b\"",
+                "default_model = \"qwen3:8b\"\nheaders = { x = 1 }",
+            ),
             TEXT.replace("[providers.local]", "providers = 3\n[providers.local]"),
         ];
         for input in bad {
@@ -801,6 +934,40 @@ default_model = "claude"
         for style in ["Chat", "claude", "openai", "1"] {
             let input = TEXT.replace("api_style = \"chat\"", &format!("api_style = \"{style}\""));
             assert!(Config::parse(&input).is_err(), "accepted api_style {style}");
+        }
+    }
+
+    #[test]
+    fn provider_headers_are_parsed_per_provider() {
+        let cfg = Config::parse(HEADERS).expect("valid config with headers");
+        let headers = &cfg.provider(None).unwrap().headers;
+        assert_eq!(
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("HTTP-Referer", "https://nova.example"),
+                ("x-opencode-session", "nova-test"),
+            ]
+        );
+        // A provider without a headers table keeps the empty default.
+        let plain = Config::parse(TEXT).unwrap();
+        assert!(plain.provider(Some("local")).unwrap().headers.is_empty());
+        assert!(plain.provider(Some("cloud")).unwrap().headers.is_empty());
+    }
+
+    #[test]
+    fn empty_header_names_are_rejected() {
+        for name in ["\"\"", "\"  \""] {
+            let input = format!(
+                "default_provider = \"x\"\n[providers.x]\nbase_url = \"http://localhost\"\n\n[providers.x.headers]\n{name} = \"v\"\n"
+            );
+            let message = error(&input);
+            assert!(
+                message.contains("provider 'x': header name cannot be empty"),
+                "{message}"
+            );
         }
     }
 
@@ -881,9 +1048,202 @@ default_model = "claude"
             api_style: ApiStyle::Chat,
             api_key_env: "NOVA_T3_TEST_ABSENT_API_KEY_9F42".into(),
             default_model: "m".into(),
+            headers: BTreeMap::new(),
         };
         let err = parsed().resolve_key(&p).unwrap_err().to_string();
         assert!(err.contains("NOVA_T3_TEST_ABSENT_API_KEY_9F42"), "{err}");
+    }
+
+    fn provider_with(base_url: &str, style: ApiStyle, headers: &[(&str, &str)]) -> ProviderConfig {
+        ProviderConfig {
+            base_url: base_url.into(),
+            api_style: style,
+            api_key_env: String::new(),
+            default_model: "m".into(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn configured_headers_are_sent_after_the_dialect_headers() {
+        let provider = provider_with(
+            "https://api.example.test/v1",
+            ApiStyle::Chat,
+            &[
+                ("HTTP-Referer", "https://nova.example"),
+                ("X-Title", "Nova"),
+            ],
+        );
+        let request = build_request(
+            &provider,
+            Some("sk-test"),
+            &[Message::User("hi".into())],
+            "m",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            request.headers,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer sk-test".into()),
+                ("HTTP-Referer".into(), "https://nova.example".into()),
+                ("X-Title".into(), "Nova".into()),
+            ]
+        );
+        assert_eq!(request.url, "https://api.example.test/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_configured_header_overrides_the_one_nova_would_send() {
+        let provider = provider_with(
+            "https://api.anthropic.com/v1",
+            ApiStyle::Anthropic,
+            &[
+                ("x-api-key", "own-key"),
+                ("anthropic-version", "2024-01-01"),
+            ],
+        );
+        let request = build_request(
+            &provider,
+            Some("sk-ant"),
+            &[Message::User("hola".into())],
+            "claude",
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            request.headers,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-api-key".into(), "own-key".into()),
+                ("anthropic-version".into(), "2024-01-01".into()),
+            ]
+        );
+    }
+
+    fn chat_headers(provider: &ProviderConfig, session: Option<&str>) -> Vec<(String, String)> {
+        build_request(
+            provider,
+            None,
+            &[Message::User("hi".into())],
+            "m",
+            None,
+            None,
+            session,
+        )
+        .headers
+    }
+
+    #[test]
+    fn opencode_hosts_get_one_stable_session_header() {
+        let provider = provider_with("https://opencode.ai/zen/go/v1", ApiStyle::Chat, &[]);
+        let first = chat_headers(&provider, Some("abc123"));
+        let second = chat_headers(&provider, Some("abc123"));
+        assert_eq!(
+            first, second,
+            "the same session id must build the same request"
+        );
+        assert_eq!(
+            first,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-opencode-session".into(), "nova-abc123".into()),
+            ]
+        );
+        // The host is matched, not the base path: a port and an upper-case
+        // host are still that provider.
+        for base_url in [
+            "https://api.opencode.ai/v1",
+            "https://OpenCode.AI/v1",
+            "http://opencode.ai:8080/v1",
+        ] {
+            let provider = provider_with(base_url, ApiStyle::Chat, &[]);
+            assert!(
+                chat_headers(&provider, Some("abc123"))
+                    .iter()
+                    .any(|(name, value)| name == "x-opencode-session" && value == "nova-abc123"),
+                "{base_url} must carry the session header"
+            );
+        }
+    }
+
+    #[test]
+    fn no_other_host_gets_a_session_header() {
+        for base_url in [
+            "http://127.0.0.1:11434/v1",
+            "https://api.anthropic.com/v1",
+            "https://opencode.ai.example.test/v1",
+            "https://my-opencode.ai/proxy/v1",
+        ] {
+            let provider = provider_with(base_url, ApiStyle::Chat, &[]);
+            assert!(
+                !chat_headers(&provider, Some("abc123"))
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("x-opencode-session")),
+                "{base_url} must not carry the session header"
+            );
+        }
+    }
+
+    #[test]
+    fn a_configured_session_header_wins_and_an_absent_id_sends_none() {
+        let configured = provider_with(
+            "https://opencode.ai/zen/go/v1",
+            ApiStyle::Chat,
+            &[("x-opencode-session", "mine")],
+        );
+        assert_eq!(
+            chat_headers(&configured, Some("abc123")),
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-opencode-session".into(), "mine".into()),
+            ]
+        );
+        // Without a session id the request is exactly the old one.
+        let opencode = provider_with("https://opencode.ai/zen/go/v1", ApiStyle::Chat, &[]);
+        assert_eq!(
+            chat_headers(&opencode, None),
+            vec![("Content-Type".into(), "application/json".into())]
+        );
+    }
+
+    #[test]
+    fn the_process_session_id_is_stable_and_hex() {
+        let first = process_session_id();
+        assert_eq!(first, process_session_id());
+        assert_eq!(first.len(), 16, "{first}");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+        let provider = provider_with("https://opencode.ai/zen/go/v1", ApiStyle::Chat, &[]);
+        assert_eq!(
+            chat_headers(&provider, Some(first)).last().cloned(),
+            Some(("x-opencode-session".into(), format!("nova-{first}")))
+        );
+    }
+
+    #[test]
+    fn empty_headers_keep_the_exact_old_header_list() {
+        let configured = provider_with("http://127.0.0.1:11434/v1", ApiStyle::Chat, &[]);
+        for key in [None, Some("sk-test")] {
+            let messages = [Message::User("hi".into())];
+            assert_eq!(
+                build_request(&configured, key, &messages, "m", None, None, None).headers,
+                build_request(&local(), key, &messages, "m", None, None, None).headers,
+                "an empty headers table must not change the request"
+            );
+        }
+        assert_eq!(
+            build_request(&configured, Some("sk-test"), &[], "m", None, None, None).headers,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer sk-test".into()),
+            ]
+        );
     }
 
     #[test]
@@ -894,6 +1254,7 @@ default_model = "claude"
             &[Message::User("hi".into())],
             "qwen3:8b",
             Some("You are Ana."),
+            None,
             None,
         );
         assert_eq!(request.method, "POST");
@@ -927,6 +1288,7 @@ default_model = "claude"
             "qwen3:8b",
             None,
             None,
+            None,
         );
         assert_eq!(
             request.headers,
@@ -943,6 +1305,7 @@ default_model = "claude"
             &[Message::User("hola".into())],
             "claude",
             Some("Eres Ana."),
+            None,
             None,
         );
         assert_eq!(request.url, "https://api.anthropic.com/v1/messages");
@@ -988,7 +1351,15 @@ default_model = "claude"
             "type": "function",
             "function": {"name": "current_time", "parameters": {}},
         })];
-        let request = build_request(&local(), None, &history, "qwen3:8b", None, Some(&tools));
+        let request = build_request(
+            &local(),
+            None,
+            &history,
+            "qwen3:8b",
+            None,
+            Some(&tools),
+            None,
+        );
         assert_eq!(
             request.body["messages"],
             json!([
@@ -1027,7 +1398,7 @@ default_model = "claude"
             },
             Message::User("gracias".into()),
         ];
-        let request = build_request(&cloud(), Some("k"), &history, "claude", None, None);
+        let request = build_request(&cloud(), Some("k"), &history, "claude", None, None, None);
         assert_eq!(
             request.body["messages"],
             json!([

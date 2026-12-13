@@ -139,6 +139,7 @@ pub fn round(
         &provider.default_model,
         Some(config.system_prompt()),
         None,
+        Some(gentle_core::llm::process_session_id()),
     );
     stream_text(&request, provider.api_style)
 }
@@ -256,6 +257,7 @@ mod tests {
             api_style: style,
             api_key_env: String::new(),
             default_model: "test-model".into(),
+            headers: Default::default(),
         }
     }
 
@@ -270,6 +272,7 @@ mod tests {
             key,
             &[Message::User("hola".into())],
             "test-model",
+            None,
             None,
             None,
         );

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gentle_core::waifu::{
     BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, SpeechEnvelope, WaifuEvent, WaifuState,
-    frame as pick_frame, mouth_open, mouth_open_from_envelope,
+    frame as pick_frame, mouth_open, mouth_open_from_envelope, overlay_bounds,
 };
 use gpui_kit::*;
 
@@ -128,20 +128,23 @@ pub fn init(cx: &mut App) {
         .map(|display| display.bounds())
         .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(WIDTH), px(HEIGHT))));
     // `primary_display().bounds()` is the whole virtual screen (the union
-    // of monitors, with dead zones above/below real outputs). Anchor to the
-    // primary OUTPUT's top-right instead, via RandR, so the widget always
-    // lands on visible pixels. RandR is X11-only; other platforms anchor
-    // to the virtual-screen corner.
+    // of monitors, with dead zones above/below real outputs), so Linux asks
+    // RandR for the primary OUTPUT's rect instead. Either way the overlay
+    // anchors to the TOP-LEFT corner, fixed (S5(b)/L6), and never follows
+    // the cursor. RandR is X11-only; other platforms anchor to the
+    // virtual-screen corner.
     #[cfg(target_os = "linux")]
-    let origin =
-        primary_output_top_right().unwrap_or((screen.right() - px(WIDTH), screen.origin.y));
+    let bounds = match primary_output_rect() {
+        Some(rect) => {
+            let (x, y, width, height) = overlay_bounds(rect, (WIDTH, HEIGHT));
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        }
+        None => Bounds::new(screen.origin, size(px(WIDTH), px(HEIGHT))),
+    };
     #[cfg(not(target_os = "linux"))]
-    let origin = (screen.right() - px(WIDTH), screen.origin.y);
+    let bounds = Bounds::new(screen.origin, size(px(WIDTH), px(HEIGHT)));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(origin.0, origin.1),
-            size(px(WIDTH), px(HEIGHT)),
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_background: WindowBackgroundAppearance::Transparent,
         titlebar: None,
         kind: WindowKind::PopUp,
@@ -159,11 +162,11 @@ pub fn init(cx: &mut App) {
     let _ = WINDOW.set(handle);
 }
 
-/// Top-right corner of the primary physical output (RandR) in X screen
-/// coordinates; `None` when RandR is unavailable, so the caller falls back
-/// to the virtual-screen corner.
+/// The primary physical output's rect `(x, y, width, height)` in X screen
+/// coordinates (RandR); `None` when RandR is unavailable, so the caller falls
+/// back to the virtual screen.
 #[cfg(target_os = "linux")]
-fn primary_output_top_right() -> Option<(Pixels, Pixels)> {
+fn primary_output_rect() -> Option<(i32, i32, i32, i32)> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::randr::ConnectionExt as _;
     let (conn, screen_num) = x11rb::connect(None).ok()?;
@@ -178,9 +181,12 @@ fn primary_output_top_right() -> Option<(Pixels, Pixels)> {
         .iter()
         .find(|m| m.primary)
         .or_else(|| reply.monitors.first())?;
-    let x = f32::from(monitor.x) + f32::from(monitor.width) - WIDTH;
-    let y = f32::from(monitor.y);
-    Some((px(x), px(y)))
+    Some((
+        i32::from(monitor.x),
+        i32::from(monitor.y),
+        i32::from(monitor.width),
+        i32::from(monitor.height),
+    ))
 }
 
 /// Where NekoPix's four PNGs live: never in the repository.

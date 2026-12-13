@@ -73,6 +73,16 @@ pub fn frame(mouth_open: bool, eyes_closed: bool) -> Frame {
     }
 }
 
+/// The overlay's rect on screen: `(x, y, width, height)` in screen pixels,
+/// given the primary physical output's `(x, y, width, height)` and the
+/// overlay's own size. The anchor is the output's TOP-LEFT corner, fixed: the
+/// overlay never follows the cursor (S5(b)/L6), so the output's own width and
+/// height never move it.
+pub fn overlay_bounds(primary: (i32, i32, i32, i32), overlay: (f32, f32)) -> (f32, f32, f32, f32) {
+    let (x, y, _, _) = primary;
+    (x as f32, y as f32, overlay.0, overlay.1)
+}
+
 /// Default time between mouth toggles while speaking.
 pub const DEFAULT_MOUTH_INTERVAL_MS: u64 = 120;
 
@@ -325,6 +335,28 @@ mod tests {
         assert!(!mouth_open_at(&levels, 40, 40, 0.5));
         assert!(mouth_open_at(&levels, 40, 80, 0.5));
         assert!(!mouth_open_at(&levels, 40, 120, 0.02));
+    }
+
+    #[test]
+    fn overlay_sits_in_the_primary_outputs_top_left_corner() {
+        let overlay = (260., 380.);
+        // Primary starts 1920px in (a second output is to its left): the
+        // overlay must land on the primary's own origin, neither on its right
+        // edge nor at the virtual screen's origin.
+        assert_eq!(
+            overlay_bounds((1920, 0, 1920, 1080), overlay),
+            (1920., 0., 260., 380.)
+        );
+        assert_eq!(
+            overlay_bounds((0, 0, 2560, 1440), overlay),
+            (0., 0., 260., 380.)
+        );
+        // An output stacked above the primary moves the overlay down with it,
+        // never sideways onto the dead zone.
+        assert_eq!(
+            overlay_bounds((0, 200, 1920, 1080), overlay),
+            (0., 200., 260., 380.)
+        );
     }
 
     #[test]

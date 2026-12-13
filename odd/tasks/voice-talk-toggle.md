@@ -119,3 +119,12 @@ verified by the parent: gpui-pre-0.3.11 has layer_shell (`examples/layer_shell.r
 reports Nova's app_id (native Wayland). New unit T5 (layer-shell conversion) sequenced
 T3 → T5 → T4; S6's relocation applies to the layer surface. Bonus known from L8 research:
 layer-shell also finally answers the "no se ve sobre el escritorio" complaint.
+L9 — T1b (165f41c0) root cause with measured evidence: the live flicker/dead-round was NOT
+the X11 filter — niri keybinds AUTO-REPEAT by default, so holding Super+Z spawned
+`nova-desktop --talk` every ~40 ms (600 ms delay, 25/s) → Start/Stop flapping ("parpadeo
+intenso") and ~40 ms recordings ("no pasa nada con la frase"). Parent fixed the session
+bind (`Mod+Z repeat=false`, reloaded). Consequence: while niri owns the key, the X11/portal
+hold path cannot see it in this session — tap/tap toggle IS the niri UX. The X11 filter was
+still hardened (pure 100 ms seam, timestamp-agnostic, 6 tests) for sessions where it does
+carry the hold. Live injected holds proved untestable in isolation (grab needs focus);
+round-trip belongs to T2 with the user.

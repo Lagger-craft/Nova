@@ -2,16 +2,18 @@
 //! the response bytes into the incremental SSE parser in `gentle_core::llm`.
 //! [`round`] adds the shared, compacted session history, the configured
 //! system prompt with the current date and time, and the tools the model may
-//! call (`get_weather`, `web_search`); their HTTP calls happen here, in a
-//! bounded loop, and the pure parsing lives in `gentle_core::assistant`.
+//! call (`get_weather`, `web_search`, `play_music`, `play_playlist`,
+//! `music_stop`, `music_next`); their effects happen here, in a bounded loop,
+//! and the pure parsing and the texts live in `gentle_core::assistant`.
 
 use std::fmt;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gentle_core::assistant::{self, duckduckgo, open_meteo};
+use gentle_core::assistant::{self, duckduckgo, music, open_meteo};
 use gentle_core::llm::{
     ApiStyle, Config, LlmError, Message, ProviderConfig, Request, SseParser, StreamEvent, ToolCall,
     build_request,
@@ -34,6 +36,12 @@ const TOOL_BODY_BYTES: u64 = 512 * 1024;
 /// DuckDuckGo answers a client identified as a script with its captcha wall,
 /// so the app presents itself as the desktop client it is.
 const TOOL_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) Nova/1.0";
+/// One music tool call's whole budget: the player is driven over its socket
+/// and the voice round never waits longer than this for it.
+const MUSIC_TIMEOUT: Duration = Duration::from_millis(music::TIMEOUT_MS);
+/// How often a play call looks again for the title of what it started: mpv
+/// names a search's track a second or two after the spawn.
+const MUSIC_POLL: Duration = Duration::from_millis(100);
 
 /// Why one LLM turn did not produce a complete reply.
 #[derive(Debug)]
@@ -357,13 +365,374 @@ pub fn stream_reply(request: &Request, style: ApiStyle) -> Result<Reply, TurnErr
     Ok(reply)
 }
 
+/// Why a music call could not talk to the player.
+#[derive(Debug)]
+enum ExchangeError {
+    /// Nothing of ours is listening: no player, or it already exited.
+    Dead(String),
+    /// The player accepted the connection but said nothing in time.
+    Timeout,
+}
+
+/// What the player answered to one request.
+#[derive(Debug)]
+enum Answer {
+    /// Accepted, with mpv's `data` when the command answers with one.
+    Done(Option<Value>),
+    /// Refused, in mpv's own words (`property not found`, …).
+    Failed(String),
+}
+
+/// The two effects a music tool needs, injected so the dispatch is testable
+/// without a player: start one detached instance, and one request/reply on
+/// its socket.
+type Spawn = Rc<dyn Fn(&Path, &Path, &str) -> std::io::Result<()>>;
+type Exchange = Rc<dyn Fn(&Path, u64, &str, Duration) -> Result<Answer, ExchangeError>>;
+
+struct Player {
+    spawn: Spawn,
+    exchange: Exchange,
+}
+
+/// The music tools' state: the socket of the one shared player, the configured
+/// playlist and the programs they need.
+struct Music {
+    socket: PathBuf,
+    playlist: Option<String>,
+    player: Option<PathBuf>,
+    downloader: Option<PathBuf>,
+    io: Player,
+}
+
+/// One music tool call's clock: the whole call, not each request, so a dead
+/// player cannot make the round wait twice.
+struct Deadline(Instant);
+
+impl Deadline {
+    fn new() -> Self {
+        Self(Instant::now() + MUSIC_TIMEOUT)
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        let left = self.0.saturating_duration_since(Instant::now());
+        (left > Duration::ZERO).then_some(left)
+    }
+}
+
+impl Music {
+    fn from_env() -> Self {
+        Self {
+            socket: music::socket_path(&runtime_dir()),
+            playlist: music::playlist_from_env(),
+            player: player_binary(),
+            downloader: downloader_binary(),
+            io: Player {
+                spawn: Rc::new(spawn_detached),
+                exchange: Rc::new(exchange),
+            },
+        }
+    }
+
+    fn play_search(&self, arguments: &Value) -> String {
+        if self.player.is_none() {
+            return music::player_missing();
+        }
+        let Some(query) = assistant::search_query(arguments) else {
+            return music::missing_query();
+        };
+        if self.downloader.is_none() {
+            return music::downloader_missing();
+        }
+        self.play(&music::search_media(&query), &format!("«{query}»"))
+    }
+
+    fn play_playlist(&self) -> String {
+        if self.player.is_none() {
+            return music::player_missing();
+        }
+        let Some(url) = self.playlist.as_deref() else {
+            return music::playlist_not_configured();
+        };
+        self.play(&music::playlist_media(url), "tu playlist")
+    }
+
+    /// The one shared player: replace what it plays when it answers, start one
+    /// when nothing is listening on the socket.
+    fn play(&self, media: &str, source: &str) -> String {
+        let deadline = Deadline::new();
+        let current = match self.ask(&deadline, 1, &music::path_request(1)) {
+            Ok(Answer::Done(data)) => Some(music::data_text(data.as_ref())),
+            // It answered with something else: still our live instance.
+            Ok(Answer::Failed(_)) => Some(None),
+            Err(ExchangeError::Dead(_)) => None,
+            // A player that hangs is not a player to start beside itself.
+            Err(ExchangeError::Timeout) => return music::timeout(),
+        };
+        let Some(current) = current else {
+            return self.start(media, source, &deadline);
+        };
+        // What is already playing is what was asked for: leave it alone.
+        if current.as_deref() == Some(media) {
+            let title = music::resolved_title(self.title(&deadline, 2));
+            return music::already_playing(title.as_deref());
+        }
+        let before = self.title(&deadline, 2);
+        let request = music::loadfile_request(3, media, music::LoadMode::Replace);
+        match self.ask(&deadline, 3, &request) {
+            Ok(Answer::Done(_)) => self.started(before.as_deref(), source, &deadline, 4),
+            Ok(Answer::Failed(detail)) => music::failed(&detail),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            // It died between the two requests: start a fresh instance.
+            Err(ExchangeError::Dead(_)) => self.start(media, source, &deadline),
+        }
+    }
+
+    /// Start the one detached instance on `media`.
+    fn start(&self, media: &str, source: &str, deadline: &Deadline) -> String {
+        let Some(player) = self.player.as_deref() else {
+            return music::player_missing();
+        };
+        if let Err(error) = (self.io.spawn)(player, &self.socket, media) {
+            return music::spawn_failed(&error.to_string());
+        }
+        self.started(None, source, deadline, 1)
+    }
+
+    /// What the model reads after a play: the title once mpv resolves one — a
+    /// search names its track a second or two after the spawn, so this looks
+    /// again until the call's budget runs out — or the honest sentence that
+    /// the player was told what to play and has not confirmed it yet.
+    fn started(
+        &self,
+        previous: Option<&str>,
+        source: &str,
+        deadline: &Deadline,
+        request_id: u64,
+    ) -> String {
+        loop {
+            let request = music::title_request(request_id);
+            match self.ask(deadline, request_id, &request) {
+                Ok(Answer::Done(data)) => {
+                    // A title that has not changed yet is the track being
+                    // replaced, not what started; the search string and the
+                    // URL are not titles at all.
+                    let title = music::resolved_title(music::data_text(data.as_ref()))
+                        .filter(|title| previous != Some(title.as_str()));
+                    if let Some(title) = title {
+                        return music::started(&title);
+                    }
+                }
+                Ok(Answer::Failed(_)) | Err(ExchangeError::Timeout) => {
+                    return music::started_unconfirmed(source);
+                }
+                // A fresh instance binds its socket a moment after the spawn.
+                Err(ExchangeError::Dead(_)) => {}
+            }
+            let Some(left) = deadline.remaining() else {
+                return music::started_unconfirmed(source);
+            };
+            std::thread::sleep(left.min(MUSIC_POLL));
+        }
+    }
+
+    /// The title of what is playing, when the player names one in time.
+    fn title(&self, deadline: &Deadline, request_id: u64) -> Option<String> {
+        let request = music::title_request(request_id);
+        match self.ask(deadline, request_id, &request) {
+            Ok(Answer::Done(data)) => music::data_text(data.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn stop(&self) -> String {
+        let deadline = Deadline::new();
+        // The title first: `stop` takes the track away, and with it the name.
+        let title = match self.ask(&deadline, 1, &music::title_request(1)) {
+            Ok(Answer::Done(data)) => music::resolved_title(music::data_text(data.as_ref())),
+            Ok(Answer::Failed(_)) => None,
+            Err(ExchangeError::Dead(_)) => return music::nothing_playing(),
+            Err(ExchangeError::Timeout) => return music::timeout(),
+        };
+        match self.ask(&deadline, 2, &music::stop_request(2)) {
+            // Started with `--idle=no`, the player exits on `stop`: nothing of
+            // ours is left running, and no pid has to be signalled.
+            Ok(Answer::Done(_)) => music::stopped(title.as_deref()),
+            Ok(Answer::Failed(detail)) => music::failed(&detail),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Dead(_)) => music::nothing_playing(),
+        }
+    }
+
+    fn next(&self) -> String {
+        let deadline = Deadline::new();
+        let before = match self.ask(&deadline, 1, &music::title_request(1)) {
+            Ok(Answer::Done(data)) => music::data_text(data.as_ref()),
+            Ok(Answer::Failed(_)) => None,
+            Err(ExchangeError::Dead(_)) => return music::nothing_playing(),
+            Err(ExchangeError::Timeout) => return music::timeout(),
+        };
+        match self.ask(&deadline, 2, &music::next_request(2)) {
+            Ok(Answer::Done(_)) => {
+                let after = music::resolved_title(self.title(&deadline, 3))
+                    .filter(|title| before.as_deref() != Some(title.as_str()));
+                music::advanced(after.as_deref())
+            }
+            // mpv refuses `playlist-next` when the queue has one entry, and
+            // keeps playing what it had.
+            Ok(Answer::Failed(_)) => music::no_next(),
+            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Dead(_)) => music::nothing_playing(),
+        }
+    }
+
+    /// One request and its reply, inside the call's remaining budget.
+    fn ask(
+        &self,
+        deadline: &Deadline,
+        request_id: u64,
+        request: &str,
+    ) -> Result<Answer, ExchangeError> {
+        let budget = deadline.remaining().ok_or(ExchangeError::Timeout)?;
+        (self.io.exchange)(&self.socket, request_id, request, budget)
+    }
+}
+
+/// The session's runtime directory: `$XDG_RUNTIME_DIR`, where the socket of
+/// the shared player lives, or the temporary directory when it is not set.
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// [`music::PLAYER_PROGRAM`] when it is installed: no player, no music tools.
+#[cfg(unix)]
+fn player_binary() -> Option<PathBuf> {
+    music::player_available(pi_rpc::find_program)
+        .then(|| pi_rpc::find_program(music::PLAYER_PROGRAM))
+        .flatten()
+}
+
+/// Unix sockets are how the player is controlled, so the music tools are off
+/// everywhere else even when an `mpv` happens to be installed.
+#[cfg(not(unix))]
+fn player_binary() -> Option<PathBuf> {
+    None
+}
+
+/// [`music::DOWNLOADER_PROGRAM`], what mpv resolves a search with.
+#[cfg(unix)]
+fn downloader_binary() -> Option<PathBuf> {
+    music::downloader_available(pi_rpc::find_program)
+        .then(|| pi_rpc::find_program(music::DOWNLOADER_PROGRAM))
+        .flatten()
+}
+
+#[cfg(not(unix))]
+fn downloader_binary() -> Option<PathBuf> {
+    None
+}
+
+/// Start one detached player on `media`: its own process group, no terminal
+/// and no output, so music keeps playing while the app lives and leaves
+/// nothing to read when it does not.
+#[cfg(unix)]
+fn spawn_detached(player: &Path, socket: &Path, media: &str) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Stdio;
+
+    let mut command = pi_rpc::command(player);
+    command
+        .args(music::player_argv(socket, media))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Signalling the app's group must not take the music with it.
+        .process_group(0);
+    command.spawn().map(drop)
+}
+
+#[cfg(not(unix))]
+fn spawn_detached(_player: &Path, _socket: &Path, _media: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "mpv is controlled over a Unix socket, which this system does not have",
+    ))
+}
+
+/// One request/reply on the player's socket. mpv streams events on the same
+/// socket, so lines that are not this request's reply are read past, never
+/// mistaken for one.
+#[cfg(unix)]
+fn exchange(
+    socket: &Path,
+    request_id: u64,
+    request: &str,
+    budget: Duration,
+) -> Result<Answer, ExchangeError> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream =
+        UnixStream::connect(socket).map_err(|error| ExchangeError::Dead(error.to_string()))?;
+    stream.set_write_timeout(Some(budget)).ok();
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .map_err(|error| ExchangeError::Dead(error.to_string()))?;
+
+    let deadline = Instant::now() + budget;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ExchangeError::Timeout);
+        }
+        reader.get_ref().set_read_timeout(Some(left)).ok();
+        line.clear();
+        match reader.read_line(&mut line) {
+            // A closed socket is a player that exited, not a slow one.
+            Ok(0) => return Err(ExchangeError::Dead("mpv closed the socket".into())),
+            Ok(_) => {}
+            Err(error) => {
+                return Err(match error.kind() {
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                        ExchangeError::Timeout
+                    }
+                    _ => ExchangeError::Dead(error.to_string()),
+                });
+            }
+        }
+        match music::parse_reply(&line, request_id) {
+            music::IpcReply::Ignored => continue,
+            music::IpcReply::Ok(data) => return Ok(Answer::Done(data)),
+            music::IpcReply::Failed(detail) => return Ok(Answer::Failed(detail)),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn exchange(
+    _socket: &Path,
+    _request_id: u64,
+    _request: &str,
+    _budget: Duration,
+) -> Result<Answer, ExchangeError> {
+    Err(ExchangeError::Dead(
+        "mpv is controlled over a Unix socket, which this system does not have".into(),
+    ))
+}
+
 /// The tools a voice round can run, with the state they need between calls:
-/// the configured city and the place it geocoded to, kept for the whole turn.
+/// the configured city and the place it geocoded to, kept for the whole turn,
+/// and the one shared music player.
 struct AssistantTools {
     city: Option<String>,
     /// The geocoded place, once the city resolved: one geocoding call per
     /// round instead of one per question.
     place: Mutex<Option<open_meteo::Place>>,
+    music: Music,
 }
 
 impl AssistantTools {
@@ -375,6 +744,7 @@ impl AssistantTools {
         Self {
             city,
             place: Mutex::new(None),
+            music: Music::from_env(),
         }
     }
 
@@ -384,6 +754,10 @@ impl AssistantTools {
         match name {
             assistant::TOOL_GET_WEATHER => self.weather(),
             assistant::TOOL_WEB_SEARCH => self.search(arguments),
+            music::TOOL_PLAY_MUSIC => self.music.play_search(arguments),
+            music::TOOL_PLAY_PLAYLIST => self.music.play_playlist(),
+            music::TOOL_MUSIC_STOP => self.music.stop(),
+            music::TOOL_MUSIC_NEXT => self.music.next(),
             other => assistant::unknown_tool(other),
         }
     }
@@ -489,8 +863,11 @@ fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, FetchError> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::io::Write as _;
     use std::net::TcpListener;
+    use std::rc::Rc;
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -933,7 +1310,17 @@ mod tests {
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["get_weather", "web_search"]);
+        assert_eq!(
+            names,
+            [
+                "get_weather",
+                "web_search",
+                "play_music",
+                "play_playlist",
+                "music_stop",
+                "music_next",
+            ]
+        );
         let messages = json["messages"].as_array().unwrap();
         let roles: Vec<_> = messages
             .iter()
@@ -1078,6 +1465,396 @@ mod tests {
         );
     }
 
+    // ---- music (S3/T4): the dispatch, with the player injected -----------
+
+    /// The title mpv really reported for `ytdl://ytsearch1:lofi hip hop`.
+    const TITLE: &str = "lofi hip hop radio 📚 beats to relax/study to 2026-12-13 20:06";
+    const SOCKET: &str = "/run/user/1000/nova-mpv.sock";
+
+    /// What a fake player was asked, in order.
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    /// A player that answers from a script and records what it was asked:
+    /// every request line, and every media it was spawned on.
+    fn music_with(
+        playlist: Option<&str>,
+        player: bool,
+        downloader: bool,
+        answers: Vec<Result<Answer, ExchangeError>>,
+    ) -> (Music, Log, Log) {
+        let queue = Rc::new(RefCell::new(VecDeque::from(answers)));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let spawns = Rc::new(RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        let started = spawns.clone();
+        let exchange = Rc::new(
+            move |_socket: &Path, _id: u64, request: &str, _budget: Duration| {
+                seen.borrow_mut().push(request.to_owned());
+                queue
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(Err(ExchangeError::Timeout))
+            },
+        );
+        let spawn = Rc::new(move |_player: &Path, _socket: &Path, media: &str| {
+            started.borrow_mut().push(media.to_owned());
+            Ok(())
+        });
+        let music = Music {
+            socket: PathBuf::from(SOCKET),
+            playlist: playlist.map(str::to_owned),
+            player: player.then(|| PathBuf::from("/usr/bin/mpv")),
+            downloader: downloader.then(|| PathBuf::from("/home/quien/.local/bin/yt-dlp")),
+            io: Player { spawn, exchange },
+        };
+        (music, requests, spawns)
+    }
+
+    /// The `command` array of every request line a fake player received.
+    fn commands(requests: &Log) -> Vec<Vec<String>> {
+        requests
+            .borrow()
+            .iter()
+            .map(|line| {
+                assert_eq!(line.lines().count(), 1, "one line per request: {line}");
+                let json: Value = serde_json::from_str(line).unwrap();
+                json["command"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|part| part.as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn tools_with(music: Music) -> AssistantTools {
+        AssistantTools {
+            city: None,
+            place: Mutex::new(None),
+            music,
+        }
+    }
+
+    #[test]
+    fn play_music_searches_on_a_fresh_detached_player() {
+        let (music, requests, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("no such file".into())),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "  lofi hip hop " }),
+        );
+
+        // One detached instance on the search URL, one argv element.
+        assert_eq!(*spawns.borrow(), vec!["ytdl://ytsearch1:lofi hip hop"]);
+        // Nothing of ours was playing, so the title it reports is the answer.
+        assert_eq!(answer, music::started(TITLE));
+        assert_eq!(
+            commands(&requests),
+            vec![
+                vec!["get_property".to_owned(), "path".to_owned()],
+                vec!["get_property".to_owned(), "media-title".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn play_music_replaces_what_the_shared_player_had() {
+        let (music, requests, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "https://www.youtube.com/watch?v=rFZHOHl-L8A"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!("una cosa")))),
+                Ok(Answer::Done(None)),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert!(spawns.borrow().is_empty(), "the live instance is reused");
+        assert_eq!(answer, music::started(TITLE));
+        let commands = commands(&requests);
+        assert_eq!(
+            commands[2],
+            vec![
+                "loadfile".to_owned(),
+                "ytdl://ytsearch1:lofi hip hop".to_owned(),
+                "replace".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_same_media_is_not_restarted() {
+        // The player resolved the configured URL to itself: already playing.
+        let (music, requests, spawns) = music_with(
+            Some("https://radio.test/live"),
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "https://radio.test/live"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!("Radio Nova")))),
+            ],
+        );
+        let answer = tools_with(music).run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({}));
+
+        assert_eq!(answer, music::already_playing(Some("Radio Nova")));
+        assert!(spawns.borrow().is_empty());
+        assert!(
+            !commands(&requests)
+                .iter()
+                .any(|command| command[0] == "loadfile"),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn play_playlist_without_the_variable_says_so_and_does_nothing() {
+        let (music, requests, spawns) = music_with(None, true, true, Vec::new());
+        let answer = tools_with(music).run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({}));
+
+        assert_eq!(answer, music::playlist_not_configured());
+        assert!(spawns.borrow().is_empty());
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn play_playlist_loads_the_configured_url() {
+        let (music, requests, spawns) = music_with(
+            Some("  https://www.youtube.com/playlist?list=PL123  "),
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "https://www.youtube.com/watch?v=otra"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!("otra cosa")))),
+                Ok(Answer::Done(None)),
+                Ok(Answer::Done(Some(serde_json::json!("Lista de casa")))),
+            ],
+        );
+        let answer = tools_with(music).run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({}));
+
+        assert_eq!(answer, music::started("Lista de casa"));
+        assert!(spawns.borrow().is_empty());
+        assert_eq!(
+            commands(&requests)[2],
+            vec![
+                "loadfile".to_owned(),
+                "https://www.youtube.com/playlist?list=PL123".to_owned(),
+                "replace".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn music_stop_stops_what_is_playing_and_says_what_it_was() {
+        let (music, requests, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+                Ok(Answer::Done(None)),
+            ],
+        );
+        let answer = tools_with(music).run(music::TOOL_MUSIC_STOP, &serde_json::json!({}));
+
+        assert_eq!(answer, music::stopped(Some(TITLE)));
+        assert_eq!(
+            commands(&requests),
+            vec![
+                vec!["get_property".to_owned(), "media-title".to_owned()],
+                vec!["stop".to_owned()],
+            ]
+        );
+    }
+
+    #[test]
+    fn music_stop_with_nothing_playing_says_so() {
+        let (music, _, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![Err(ExchangeError::Dead("refused".into()))],
+        );
+        let answer = tools_with(music).run(music::TOOL_MUSIC_STOP, &serde_json::json!({}));
+
+        assert_eq!(answer, music::nothing_playing());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn music_next_advances_and_reports_the_new_title() {
+        let (music, requests, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!("Uno")))),
+                Ok(Answer::Done(None)),
+                Ok(Answer::Done(Some(serde_json::json!("Dos")))),
+            ],
+        );
+        let answer = tools_with(music).run(music::TOOL_MUSIC_NEXT, &serde_json::json!({}));
+
+        assert_eq!(answer, music::advanced(Some("Dos")));
+        assert_eq!(commands(&requests)[1], vec!["playlist-next".to_owned()]);
+    }
+
+    #[test]
+    fn music_next_with_one_entry_says_there_is_no_next() {
+        // mpv's own answer to `playlist-next` with a single entry.
+        let (music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!("Uno")))),
+                Ok(Answer::Failed("error running command".to_owned())),
+            ],
+        );
+        let answer = tools_with(music).run(music::TOOL_MUSIC_NEXT, &serde_json::json!({}));
+
+        assert_eq!(answer, music::no_next());
+    }
+
+    #[test]
+    fn a_missing_player_or_downloader_is_a_sentence_not_a_spawn() {
+        let (music, requests, spawns) = music_with(None, false, false, Vec::new());
+        let tools = tools_with(music);
+        assert_eq!(
+            tools.run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi" })
+            ),
+            music::player_missing()
+        );
+        assert_eq!(
+            tools.run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({})),
+            music::player_missing()
+        );
+        assert!(spawns.borrow().is_empty());
+        assert!(requests.borrow().is_empty());
+
+        // A player without the downloader can still play a configured URL,
+        // never a search.
+        let (music, requests, spawns) =
+            music_with(Some("https://radio.test/live"), true, false, Vec::new());
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi" })
+            ),
+            music::downloader_missing()
+        );
+        assert!(spawns.borrow().is_empty());
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_player_that_never_answers_times_out_without_a_second_one() {
+        for tool in [
+            music::TOOL_PLAY_MUSIC,
+            music::TOOL_MUSIC_STOP,
+            music::TOOL_MUSIC_NEXT,
+        ] {
+            let (music, _, spawns) =
+                music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
+            let answer = tools_with(music).run(tool, &serde_json::json!({ "query": "lofi" }));
+            assert_eq!(answer, music::timeout(), "{tool}");
+            // A player that hangs is not a player to start beside itself.
+            assert!(spawns.borrow().is_empty(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn play_music_without_a_query_and_a_refused_load_are_sentences() {
+        let (music, _, _) = music_with(None, true, true, Vec::new());
+        assert_eq!(
+            tools_with(music).run(music::TOOL_PLAY_MUSIC, &serde_json::json!({})),
+            music::missing_query()
+        );
+
+        let (music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!("otra")))),
+                Ok(Answer::Done(Some(serde_json::json!("otra")))),
+                Ok(Answer::Failed("invalid parameter".to_owned())),
+            ],
+        );
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi" })
+            ),
+            music::failed("invalid parameter")
+        );
+    }
+
+    #[test]
+    fn a_search_string_is_not_a_title_to_speak() {
+        // mpv reports the search string as the media title until yt-dlp
+        // resolves it (measured: up to ~1.4s of a fresh spawn): the round does
+        // not read that aloud, it says the track is on its way.
+        let (music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("not yet".into())),
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "ytsearch1:lofi hip hop"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "ytsearch1:lofi hip hop"
+                )))),
+                Err(ExchangeError::Timeout),
+            ],
+        );
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+        assert_eq!(answer, music::started_unconfirmed("«lofi hip hop»"));
+    }
+
+    #[test]
+    fn a_spawn_that_fails_is_a_sentence() {
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![Err(ExchangeError::Dead("gone".into()))],
+        );
+        music.io.spawn =
+            Rc::new(|_: &Path, _: &Path, _: &str| Err(std::io::Error::other("permission denied")));
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi" }),
+        );
+        assert_eq!(answer, music::spawn_failed("permission denied"));
+    }
+
     /// Live check of the tool path a round uses, without a model and without
     /// a microphone: `cargo test -p nova --bins --locked -- --ignored live_tools`.
     #[test]
@@ -1101,6 +1878,72 @@ mod tests {
             search.starts_with("Resultados de DuckDuckGo para") || search.contains("captcha"),
             "{search}"
         );
+    }
+
+    /// Live check of the real player path, without a model and without a
+    /// microphone: `cargo test -p nova --bins --locked -- --ignored live_music`.
+    /// It plays ten seconds of audio from YouTube and stops the instance it
+    /// started; nothing else is left running.
+    #[test]
+    #[ignore = "live: starts a real mpv that searches YouTube and plays audio"]
+    fn live_music_plays_next_and_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = Music {
+            socket: music::socket_path(dir.path()),
+            playlist: None,
+            player: player_binary(),
+            downloader: downloader_binary(),
+            io: Player {
+                spawn: Rc::new(spawn_detached),
+                exchange: Rc::new(exchange),
+            },
+        };
+        assert!(
+            music.player.is_some() && music.downloader.is_some(),
+            "mpv and yt-dlp have to be installed for this check"
+        );
+
+        // No playlist configured: an honest sentence, and nothing started.
+        let unset = music.play_playlist();
+        eprintln!("nova: {unset}");
+        assert_eq!(unset, music::playlist_not_configured());
+
+        // A search: mpv starts detached and resolves the top result.
+        let started = music.play_search(&serde_json::json!({ "query": "lofi hip hop" }));
+        eprintln!("nova: {started}");
+        assert!(started.starts_with("Música: "), "{started}");
+
+        // It is real playback, not a socket that took a request: give the
+        // search the seconds a voice round does not spend, then read the
+        // track it resolved.
+        std::thread::sleep(Duration::from_secs(8));
+        let title = music::resolved_title(music.title(&Deadline::new(), 1));
+        eprintln!("nova: title {title:?}");
+        assert!(title.is_some(), "mpv should name what it plays");
+
+        // One entry in the queue: mpv refuses the next and keeps playing.
+        let next = music.next();
+        eprintln!("nova: {next}");
+        assert!(next.starts_with("Música: "), "{next}");
+
+        let stopped = music.stop();
+        eprintln!("nova: {stopped}");
+        assert_eq!(stopped, music::stopped(title.as_deref()));
+
+        // `--idle=no` means the instance exits with the track. It answers
+        // `property unavailable` for a moment while it does (measured), so
+        // the check is that the socket is gone, not that this is instant.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match music.ask(&Deadline::new(), 1, &music::title_request(1)) {
+                Err(ExchangeError::Dead(_)) => break,
+                other => eprintln!("nova: still exiting ({other:?})"),
+            }
+            assert!(Instant::now() < deadline, "mpv did not exit after stop");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // And a stop with nothing of ours playing says exactly that.
+        assert_eq!(music.stop(), music::nothing_playing());
     }
 
     #[test]

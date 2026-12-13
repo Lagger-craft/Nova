@@ -90,6 +90,8 @@ The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
 | `voxtype` | speech to text (sherpa-onnx) | AUR: `voxtype` |
 | `paplay` / `aplay` | audio playback | PipeWire / ALSA fallback |
 | `espeak-ng` | phonemes for Kokoro (library + data) | `NOVA_ESPEAK_LIBRARY` / `NOVA_ESPEAK_DATA` override the paths |
+| `mpv` | music the assistant plays | absent: it says it cannot play |
+| `yt-dlp` | resolves a music search for `mpv` | not needed for a fixed playlist URL |
 
 It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
 (`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
@@ -112,6 +114,14 @@ environment is set, for example `NOVA_WEATHER_CITY="Santiago de Chile"`. It is
 geocoded with Open-Meteo's keyless geocoding API, and without it the assistant
 says it has no location instead of guessing one. Neither the weather nor the
 search needs an API key.
+
+The assistant also plays music, with `mpv` and `yt-dlp` installed: a question
+like "poné música de lofi" searches YouTube and plays the top result, while
+`NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
+playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
+track. One detached `mpv` serves the whole session on
+`$XDG_RUNTIME_DIR/nova-mpv.sock`; without `mpv`, or with a playlist nobody
+configured, the assistant says so instead of pretending to play something.
 
 Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 (the bundle's license forbids redistributing the original files).

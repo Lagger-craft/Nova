@@ -56,11 +56,22 @@ sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 # Nova voice (T4/S5): local STT (voxtype) and Kokoro ONNX TTS. ort's
 # `download-binaries` feature fetches the matching ONNX Runtime build; the
 # espeak-ng phonemizer is loaded at run time, never linked at build time.
+# `copy-dylibs` is disabled: ort links statically, and ort-sys's Windows
+# symlink fallback for the copied DLLs panics on CI runners without symlink
+# privilege (pykeio/ort bug, still present in rc.15).
 libloading = "0.9"
 libc = "0.2"
 ndarray = "0.17"
 ndarray-npy = "0.11"
-ort = { version = "=2.0.0-rc.12", features = ["ndarray"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = [
+    "ndarray",
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "api-24",
+    "copy-dylibs",
+] }
 tempfile = "3"
 
 # UI tests drive real views in headless windows (GPUI's `TestAppContext`):

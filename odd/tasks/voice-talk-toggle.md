@@ -9,6 +9,16 @@ can bind one key press per call.
 
 ## Specs
 
+S7 — (user verbatim, 2026-12-13) "La idea es que el overlay de la waifu no esté ligado a
+gentle-shell, sino que esté fijo a nivel del escritorio. Ya que si yo cambio de workspace la
+idea es que me siga." → the waifu becomes a wlr-layer-shell surface (layer `overlay`,
+click-through via interactivity none, transparent, anchor TOP-LEFT with the S5 margin),
+which niri maps on ALL workspaces — it follows the user across workspace switches by
+construction. Evidence this is reachable here: gpui-pre 0.3.11 ships `layer_shell` support
+(`src/platform/layer_shell.rs`, `examples/layer_shell.rs`) and Nova already runs as a
+Wayland-native client (niri reports its app_id). The old ODD note (L14) that Nova must run
+under XWayland is stale for the overlay: if creating the layer surface ever fails, log
+loudly and fall back to today's PopUp so voice keeps working.
 S6 — (user verbatim, 2026-12-13) "En el caso que detecte que hay un programa en fullscreen
 en la workspace que yo estoy ocupando podría moverse al monitor HDMI-A-1. Cuando salga de
 la ventana de fullscreen volver al monitor donde se encuentra mi cursor." → the overlay:
@@ -75,6 +85,11 @@ HDMI-A-1 while any fullscreen on focused workspace; return = pointer's output) w
 tests in gentle-core where it fits; niri socket query (json) behind the existing config
 seams; monitor/pointer mapping reusing the RandR primary-rect code. Route: writer.
 Commit: 1.
+T5 — Layer-shell waifu per S7 (converts the T3 top-level anchor into a layer surface:
+layer=overlay, anchor top-left, interactivity none/keep-below-cursor per the example,
+namespace for niri layer-rules). T4's relocation lives ON TOP of T5 (dynamic output switch
+of the layer surface, or namespace-scoped niri layer-rule — writer picks with justification).
+Same surface as T3/T4 → strictly sequenced: T3 → T5 → T4. Route: writer. Commit: 1.
 
 ## Log
 
@@ -99,3 +114,8 @@ wording in S5/L4. If blinking still feels intense after T1b, tune BLINK_PERIOD_M
 separate unit.
 L7 — User adds S6 verbatim (fullscreen → HDMI-A-1, return → pointer's monitor). Sequenced
 as T4 after T3 (same files, no parallel writers).
+L8 — User adds S7 verbatim: overlay desktop-level, follows across workspaces. Feasibility
+verified by the parent: gpui-pre-0.3.11 has layer_shell (`examples/layer_shell.rs`) and niri
+reports Nova's app_id (native Wayland). New unit T5 (layer-shell conversion) sequenced
+T3 → T5 → T4; S6's relocation applies to the layer surface. Bonus known from L8 research:
+layer-shell also finally answers the "no se ve sobre el escritorio" complaint.

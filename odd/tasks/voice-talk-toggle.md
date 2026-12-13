@@ -158,3 +158,11 @@ The browser-vs-overlay trade-off becomes the fork default; `GENTLE_SHELL_GPUI_WA
 the documented opt-out. T6 is pure-resolver + tests; the browser embedding itself is NOT
 touched (it degrades as it already does under `GENTLE_SHELL_GPUI_WAYLAND=1`), so no new
 browser code — just the default flip + docs.
+L12 — T6 committed (spot 3/3 display_server; live: default launch shows nova-waifu in
+`niri msg layers` with NO fallback log; `=0` restores floating fallback + loud log). Two
+text debts the T6 writer flagged outside its surfaces, folded into T4: (1) the waifu
+fallback hint still says "set GENTLE_SHELL_GPUI_WAYLAND=1 for the desktop overlay" —
+reaching it now means the opt-out was set, so the honest advice is unset/`=1` semantics;
+(2) crates/app/src/features/browser/linux.rs gives the stale "why Wayland" explanation
+(X11-default era). Side effect noted: during T6 live runs the user's focused Firefox
+window disappeared; unconfirmed causation, logged for honesty.

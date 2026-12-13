@@ -9,6 +9,14 @@ can bind one key press per call.
 
 ## Specs
 
+S5 — (user verbatim, 2026-12-13) "El parpadeo es demasiado intenso y todavía falta que
+quede el overlay en la parte superior izquierda del escritorio y siga mi cursor. Una vez
+que mantengo el Super+Z empieza a parpadear y al soltarlo deja de hacerlo, pero con la
+frase no pasa nada." → (a) the hold path under the X11 fallback must complete ONE round
+per physical press/release: X auto-repeat pairs must never toggle listening state, and
+the released round must run on the full held audio; (b) overlay anchor becomes the
+TOP-LEFT of the primary output — RESOLVED (L6): fixed corner, NO cursor following.
+
 S1 — User request verbatim: "Tambien agregar el bind de SUPER+Z para utilizar el asistente de
 Nova." The user then chose the semantics verbatim: "Toggle (presionar/presionar)" — first call
 starts recording (waifu shows listening), second call stops and runs the existing voice round
@@ -43,6 +51,13 @@ Risk: item 4 (concurrency: socket thread → hotkey state machine → round thre
 T2 — Rebuild + install release binary, add the niri bind, live round-trip check with the user.
 Route: parent. Commit: —
 
+T1b — X11 auto-repeat fix: reproduce with logs (terminal launch, focus the XWayland Nova
+window, hold), then repair the release/pair filter in crates/app/src/platform/hotkey/linux.rs
+(the `press.time == release.time` equality and the 5 ms peek vs ~25-33 ms repeat interval),
+keeping the cap timer semantics. Route: writer. Commit: 1.
+T3 — Overlay fixed at the top-left corner of the primary output (crates/app/src/features/
+waifu/mod.rs origin computation). Route: writer. Commit: 1.
+
 ## Log
 
 L1 — Original request verbatim (2026-12-13): "Pueds agregar el bind de SUPER+Z para utilizar el
@@ -52,3 +67,15 @@ L2 — Worker mxm541b7 fixed the portal identity (APP_ID `dev.nova.app` → `nov
 proxy, loud errors): Register + CreateSession now succeed live; BindShortcuts is unreachable on
 niri (no backend). Committed separately.
 L3 — User decision (assistant choice, verbatim option): "1. Toggle (presionar/presionar)".
+L4 — User live-test report verbatim: see S5 quote. Suspect code: x11::run filter (linux.rs:
+~307-325) — pair-drop requires same timestamp (X core repeat releases carry the ORIGINAL
+press time, repeated presses carry new times) and peeks only 5 ms while typical repeat
+period is 25-33 ms; symptom match: state flips per repeat, every released round gets a
+millisecond WAV → "No speech" → nothing happens. Needs reproduction with logs, not assumption.
+L5 — Verifier mxm6cmln returned but its structural claims were disproven (tree clean at
+bf98a2ca; instance.rs present in the commit; it measured a debug binary older than the
+commit). Kept: its confirmation that the gnome portal backend cannot serve niri.
+L6 — User placement decision (assistant choice, verbatim): "1. Fija arriba a la izquierda
+(value: fixed)" — top-left corner, no cursor following; supersedes the "siga mi cursor"
+wording in S5/L4. If blinking still feels intense after T1b, tune BLINK_PERIOD_MS in a
+separate unit.

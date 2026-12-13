@@ -9,6 +9,15 @@ can bind one key press per call.
 
 ## Specs
 
+S9 — (user verbatim, 2026-12-13) "Al hablar en la interfaz me dice error 400 de que hubo un
+problema entre el mensaje y el proveedor de opencode." Parent-confirmed live: OpenCode Go's
+`/chat/completions` returns 400 `MissingSessionID` without an `x-opencode-session` header and
+200 with it; Nova's DIRECT LLM path (`gentle_core::llm::build_request`, used by the voice
+round) never sends it. Requirement: `gentle_core::llm` config gains an optional per-provider
+`headers` map (ordered, default empty, appended after auth) AND the direct path sends a
+process-stable `x-opencode-session` for the opencode.ai host when none is configured, so
+voice works without user setup. The agent-tab path is untouched (Pi already sends the header).
+
 S8 — (user decision, assistant choice verbatim: "2. Wayland como default del fork") The
 Linux window backend defaults to Wayland-native when a Wayland session is present, so the
 layer-shell waifu (S7) and the desktop overlay are the out-of-box experience. X11/XWayland
@@ -108,6 +117,14 @@ the opt-out env is `0`/`false`, updating its unit tests (RED first: assert the n
 against the old function) and the module doc comments in crates/app/src/platform/display.rs
 + crates/core/src/display_server.rs; add/adjust the `GENTLE_SHELL_GPUI_WAYLAND=0` opt-out
 note. Route: writer. Commit: 1.
+
+T7 — Implement S9 (per-provider `headers` in llm config + the opencode-session rule on the
+direct path), with llm.rs unit tests (empty-headers differential, ordering/override, host
+match, per-process stability) and the config.toml docs update. Route: writer. Commit: 1.
+T8 — Parent wires the one core call the writer cannot edit (turn.rs:135 build_request, if a
+parameter is added), sets any config.toml line, rebuilds release, and re-runs the live voice
+tap to confirm the round replies instead of erroring. Route: parent. Commit: — (folded into
+T7's commit or a follow-up on the same unit).
 
 ## Log
 

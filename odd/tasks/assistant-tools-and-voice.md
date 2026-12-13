@@ -71,6 +71,7 @@ in `gentle_core::assistant::music`; app: detached spawn + ipc one-liners over
 $XDG_RUNTIME_DIR; tool specs extended in turn.rs dispatch). Live proof: play lofi, verify
 running via playerctl, stop via ipc, playlist env unset → honest sentence. Route: writer,
 Risk: items 4 (detached process lifecycle) + 6. Commit: 1.
+T5 — Music volume/mute tool over the shared mpv IPC (S4). Route: writer. Commit: 1.
 
 ## Log
 
@@ -90,6 +91,10 @@ probed live); envelope built from EL samples (23ms frames) so the mouth lip-sync
 to Kokoro loud on any failure; key never logged (echo-proof test). Writer disclosed one
 unrelated stt flake (did not reproduce in three later full runs). Audible playback = T3 with
 the user.
+L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by the parent:
+yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
+(node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already
+installed. The playlist URL itself still pending from the user (NOVA_MUSIC_PLAYLIST).
 L6 — T4 committed (9b7b0b4b core music + bddfa1e7 app tools; writer's live sequence with
 real mpv IPC captures; parent spot re-used the report's 34 assistant + 29 turn results).
 Parent then live-proved the REAL playlist path with the user's URL (NOVA_MUSIC_PLAYLIST set
@@ -100,7 +105,10 @@ installed — installable later for desktop media keys); a single-entry playlist
 honest "no hay otra pista" to next.
 L7 — User adds S4 (voice music volume). Dispatched as T5: one new tool (+mute semantics
 inside it) on the existing socket layer; final build+install by the parent afterwards.
-L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by the parent:
-yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
-(node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already
-installed. The playlist URL itself still pending from the user (NOVA_MUSIC_PLAYLIST).
+L8 — T5 committed (ea240304 core + f719db0a app; parent spot: 37 assistant tests green,
+/tmp/nova-vol removed). Deviations accepted: mpv REFUSES out-of-range volume ("unsupported
+format", no clamp) → client-side clamp 0-130 load-bearing; step=15 (MAX_VOLUME=130.0,
+VOLUME_STEP=15.0); status reads volume+mute+title in one 2s budget; ONE tool music_volume
+with action enum. Live ignored test proved set(40)/mute/status/up(40→55) on a real instance.
+Pre-existing unrelated zombie [mpv] pid 1004654 (not ours). Release rebuild running (job-8);
+after it, user audible test T3 + music.

@@ -73,6 +73,12 @@ jobs:
         with:
           path: ~/apt-archives
           key: apt-${{ runner.arch }}-${{ env.ImageOS }}-v1
+      # ort-sys's copy-dylibs fallback needs target/debug/{examples,deps} to
+      # exist on Windows runners without symlink privilege (see the ort pin in
+      # crates/app/Cargo.toml); create them before the first cargo invocation.
+      - name: Pre-create target dirs for ort-sys dylib copy
+        run: mkdir -p target/debug/examples target/debug/deps
+        shell: bash
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: |
           mkdir -p target/debug/examples target/debug/deps

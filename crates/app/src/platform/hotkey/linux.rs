@@ -208,7 +208,7 @@ mod portal {
 mod x11 {
     use std::time::{Duration, Instant};
 
-    use gentle_core::hotkey::HotkeyEvent;
+    use gentle_core::hotkey::{HotkeyEvent, X11_REPEAT_WINDOW, X11Decision, X11Key, x11_decision};
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, Keycode, ModMask};
@@ -312,17 +312,27 @@ mod x11 {
                     }
                 }
                 Event::KeyRelease(release) if release.detail == z_keycode => {
-                    // Auto-repeat is off by default: a held key produces
-                    // Release/Press pairs with the same timestamp. Drop the
-                    // pair, so a hold stays one press.
-                    match peek_within(&conn, Duration::from_millis(5))? {
-                        Some(Event::KeyPress(press))
-                            if press.detail == z_keycode && press.time == release.time => {}
-                        other => {
-                            queued = other;
-                            deadline = None;
-                            on_event(HotkeyEvent::Released);
-                        }
+                    // X reports auto-repeat as this release plus a press of the
+                    // same keycode right behind it, so look for that press. The
+                    // peek only feeds the decision: it never reports an event
+                    // on its own.
+                    let peeked = peek_within(&conn, X11_REPEAT_WINDOW)?;
+                    let decision = x11_decision(
+                        u32::from(z_keycode),
+                        X11Key::Release {
+                            keycode: u32::from(release.detail),
+                        },
+                        peeked.as_ref().and_then(x11_key),
+                    );
+                    // A repeat pair is dropped whole: the key is still held, so
+                    // the recording neither stops nor restarts. Anything else
+                    // is the key really coming up.
+                    if decision != X11Decision::Repeat {
+                        // Whatever the peek took out of the queue still has to
+                        // be delivered.
+                        queued = peeked;
+                        deadline = None;
+                        on_event(HotkeyEvent::Released);
                     }
                 }
                 _ => {}
@@ -330,8 +340,22 @@ mod x11 {
         }
     }
 
-    /// The next queued event, waiting at most `window` for it to arrive
-    /// (used to tell an auto-repeat pair from a real release).
+    /// The repeat filter's view of one X event: only the grabbed key's own two
+    /// events matter, everything else is a keep-and-ignore event.
+    fn x11_key(event: &Event) -> Option<X11Key> {
+        match event {
+            Event::KeyPress(press) => Some(X11Key::Press {
+                keycode: u32::from(press.detail),
+            }),
+            Event::KeyRelease(release) => Some(X11Key::Release {
+                keycode: u32::from(release.detail),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The next queued event, waiting at most `window` for it to arrive (used to
+    /// tell an auto-repeat pair from a real release).
     fn peek_within(conn: &RustConnection, window: Duration) -> Result<Option<Event>, String> {
         let expires = Instant::now() + window;
         loop {

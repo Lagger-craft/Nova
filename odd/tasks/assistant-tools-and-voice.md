@@ -53,3 +53,6 @@ L2 — User decisions (assistant questions): TTS → ElevenLabs acceptable as fr
 para el uso que le vamos a dar"), XTTS-local-GPU is the stated alternative if CPU is the
 concern — never XTTS on CPU; weather → "Ciudad fija" (city value still pending from user);
 search → "DDG sin key".
+L3 — User: "la ciudad tiene que ser Santiago de Chile. Sobre la cuenta ahora la creo" →
+NOVA_WEATHER_CITY="Santiago, Chile" appended to ~/.config/nova/api.env by the parent
+(600, key lines untouched); ElevenLabs key pending from the user.

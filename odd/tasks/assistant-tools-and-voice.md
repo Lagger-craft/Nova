@@ -6,6 +6,15 @@ happening now, and to stop sounding robotic.
 
 ## Specs
 
+S5 — (user verbatim, 2026-12-13) "Tambien que por defecto el volumen de la musica sea de 55%
+de volumen" + playlist change request ("cambia la playlist a esta: ...list=RD6JpUu7ttpdI&
+start_radio=1 ... Pasa a... antes solo una cancion"). Two obligations: (a) a freshly spawned
+music mpv starts at 55% (env `NOVA_MUSIC_VOLUME`, default 55, clamped 0-130, applied as
+`--volume=` in player_argv; the music_volume tool keeps overriding it at runtime); (b) the
+RD-radio playlist must ACTUALLY queue as a playlist: mpv's ytdl hook needs
+`--ytdl-raw-options=yes-playlist=` for start_radio URLs — live-verify playlist-count > 1 and
+that music_next advances through entries.
+
 S4 — (user verbatim, 2026-12-13) "Falta configurar para que pueda manipular el volumen de la
 musica." Voice gains music volume control over the SAME shared mpv IPC socket: `music_volume`
 (percent 0-130 → set_property volume; bare "sube/baja" handled by the model against the
@@ -72,6 +81,10 @@ $XDG_RUNTIME_DIR; tool specs extended in turn.rs dispatch). Live proof: play lof
 running via playerctl, stop via ipc, playlist env unset → honest sentence. Route: writer,
 Risk: items 4 (detached process lifecycle) + 6. Commit: 1.
 T5 — Music volume/mute tool over the shared mpv IPC (S4). Route: writer. Commit: 1.
+T6 — S5: default music volume 55 via player_argv (+NOVA_MUSIC_VOLUME env), plus live-proof
+that the RD radio playlist queues (playlist-count>1, next advances); add --ytdl-raw-options=
+yes-playlist= to player_argv if the proof shows mpv only loaded the single video. Route:
+writer. Commit: 1.
 
 ## Log
 
@@ -112,3 +125,5 @@ VOLUME_STEP=15.0); status reads volume+mute+title in one 2s budget; ONE tool mus
 with action enum. Live ignored test proved set(40)/mute/status/up(40→55) on a real instance.
 Pre-existing unrelated zombie [mpv] pid 1004654 (not ours). Release rebuild running (job-8);
 after it, user audible test T3 + music.
+L9 — User swapped the playlist to the RD radio mix (parent set NOVA_MUSIC_PLAYLIST in
+api.env; yt-dlp flat-list reports 2767 entries) and asked default volume 55% → S5/T6.

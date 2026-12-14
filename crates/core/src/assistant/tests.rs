@@ -649,6 +649,42 @@ fn only_a_resolved_title_is_worth_speaking() {
 }
 
 #[test]
+fn a_bare_url_identifier_is_no_title_either() {
+    // Measured live on the RD radio mix: while yt-dlp is still expanding the
+    // URL (20-40 s), mpv's media-title is the URL without its scheme, so the
+    // reply would say "ya está sonando «watch?v=6JpUu7ttpdI&list=RD…»".
+    for url_ish in [
+        "watch?v=6JpUu7ttpdI&list=RD6JpUu7ttpdI&start_radio=1",
+        "watch%3Fv=6JpUu7ttpdI&list=RD6JpUu7ttpdI&start_radio=1",
+        "youtu.be/6JpUu7ttpdI",
+        "6JpUu7ttpdI&list=RD6JpUu7ttpdI&start_radio=1",
+    ] {
+        assert_eq!(
+            music::resolved_title(Some(url_ish.to_owned())),
+            None,
+            "{url_ish}"
+        );
+    }
+}
+
+#[test]
+fn a_title_that_merely_says_watch_is_still_a_title() {
+    // The markers are the URL forms themselves, never the word "watch":
+    // filtering by substring would eat real songs.
+    for title in [
+        "Watch Me (Whip/Nae Nae)",
+        "Watch the Throne — Otis",
+        "Someone is watching",
+    ] {
+        assert_eq!(
+            music::resolved_title(Some(title.to_owned())),
+            Some(title.to_owned()),
+            "{title}"
+        );
+    }
+}
+
+#[test]
 fn the_playlist_url_comes_from_its_variable_and_blank_means_unset() {
     assert_eq!(music::ENV_MUSIC_PLAYLIST, "NOVA_MUSIC_PLAYLIST");
     assert_eq!(

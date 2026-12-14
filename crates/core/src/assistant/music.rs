@@ -417,7 +417,15 @@ pub fn data_muted(data: Option<&Value>) -> Option<bool> {
 pub fn resolved_title(title: Option<String>) -> Option<String> {
     let title = title?;
     const NOT_TITLES: [&str; 4] = ["http://", "https://", "ytdl://", "ytsearch"];
-    let waiting = NOT_TITLES.iter().any(|prefix| title.starts_with(prefix));
+    // While yt-dlp is still expanding a playlist URL (20-40 s on the RD radio
+    // mix, measured), mpv names the media after that URL with its scheme gone:
+    // `watch?v=6JpUu7ttpdI&list=RD6JpUu7ttpdI&start_radio=1`, or with the `?`
+    // escaped as `watch%3Fv=`. These markers are the URL forms themselves and
+    // not the word "watch", so a song called "Watch Me (Whip/Nae Nae)" is
+    // still a title.
+    const URL_MARKERS: [&str; 4] = ["?v=", "%3Fv=", "list=RD", "youtu.be/"];
+    let waiting = NOT_TITLES.iter().any(|prefix| title.starts_with(prefix))
+        || URL_MARKERS.iter().any(|marker| title.contains(marker));
     (!waiting).then_some(title)
 }
 

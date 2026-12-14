@@ -392,8 +392,9 @@ fn the_search_text_says_why_it_has_nothing() {
 // ---- music (S3/T4): every fixture below is a line mpv v0.42.0 really sent --
 //
 // Captured from one detached instance launched exactly as `player_argv` does:
-// `mpv --no-video --force-window=no --no-terminal --idle=no
-//  --input-ipc-server=/tmp/nova-t4/mpv-capture.sock ytdl://ytsearch1:lofi hip hop`
+// `mpv --no-video --force-window=no --no-terminal --idle=no --volume=55
+//  --ytdl-raw-options=yes-playlist= --input-ipc-server=/tmp/nova-t4/mpv-capture.sock
+//  ytdl://ytsearch1:lofi hip hop`
 // and then driven over its socket with `request_id` set, so each reply could
 // be matched to its request while mpv's events streamed in between.
 
@@ -427,16 +428,72 @@ fn the_player_argv_is_one_detached_instance_on_a_socket() {
         music::player_argv(
             Path::new("/run/user/1000/nova-mpv.sock"),
             &music::search_media("lofi hip hop"),
+            music::DEFAULT_VOLUME,
         ),
         [
             "--no-video",
             "--force-window=no",
             "--no-terminal",
             "--idle=no",
+            "--volume=55",
+            "--ytdl-raw-options=yes-playlist=",
             "--input-ipc-server=/run/user/1000/nova-mpv.sock",
             "ytdl://ytsearch1:lofi hip hop",
         ]
     );
+}
+
+#[test]
+fn the_launch_volume_is_one_option_and_lands_before_the_socket() {
+    assert_eq!(music::ENV_MUSIC_VOLUME, "NOVA_MUSIC_VOLUME");
+    assert_eq!(music::DEFAULT_VOLUME, 55.0);
+    // Unset, blank and unusable all mean the user's default, never silence
+    // and never a refused volume.
+    assert_eq!(music::resolve_volume(|_| None), music::DEFAULT_VOLUME);
+    assert_eq!(music::resolve_volume(|_| Some("   \t".into())), 55.0);
+    assert_eq!(music::resolve_volume(|_| Some("alto".into())), 55.0);
+    assert_eq!(music::resolve_volume(|_| Some("55%".into())), 55.0);
+    assert_eq!(music::resolve_volume(|_| Some("NaN".into())), 55.0);
+    assert_eq!(music::resolve_volume(|_| Some("inf".into())), 55.0);
+    // A number is read trimmed and clamped to what mpv accepts: it refuses
+    // anything above 130 instead of clamping it.
+    assert_eq!(music::resolve_volume(|_| Some("80".into())), 80.0);
+    assert_eq!(music::resolve_volume(|_| Some(" 80 ".into())), 80.0);
+    assert_eq!(music::resolve_volume(|_| Some("40.5".into())), 40.5);
+    assert_eq!(music::resolve_volume(|_| Some("200".into())), 130.0);
+    assert_eq!(music::resolve_volume(|_| Some("-5".into())), 0.0);
+    assert_eq!(
+        music::resolve_volume(|name| {
+            assert_eq!(name, "NOVA_MUSIC_VOLUME");
+            Some("80".into())
+        }),
+        80.0
+    );
+
+    assert_eq!(music::volume_arg(55.0), "--volume=55");
+    assert_eq!(music::volume_arg(80.0), "--volume=80");
+    assert_eq!(music::volume_arg(40.5), "--volume=40.5");
+    assert_eq!(music::volume_arg(200.0), "--volume=130");
+    assert_eq!(music::volume_arg(-5.0), "--volume=0");
+}
+
+#[test]
+fn a_playlist_url_is_asked_for_as_the_whole_playlist() {
+    // mpv's yt-dlp hook does not expand a radio/autoplaylist URL by itself
+    // (measured on v0.42.0: `playlist-count` stayed 1 and `playlist-next` was
+    // refused): the raw option is what passes `--yes-playlist` down to yt-dlp.
+    let url = "https://www.youtube.com/watch?v=6JpUu7ttpdI&list=RD6JpUu7ttpdI&start_radio=1";
+    let argv = music::player_argv(
+        Path::new("/run/user/1000/nova-mpv.sock"),
+        &music::playlist_media(url),
+        80.0,
+    );
+    assert_eq!(argv.len(), 8);
+    assert_eq!(argv[4], "--volume=80");
+    // One argument, one `key=value`: no shell ever splits it at the `=`.
+    assert_eq!(argv[5], "--ytdl-raw-options=yes-playlist=");
+    assert_eq!(argv[6], "--input-ipc-server=/run/user/1000/nova-mpv.sock");
+    assert_eq!(argv[7], url);
 }
 
 #[test]
@@ -446,10 +503,10 @@ fn a_search_is_one_argv_element_and_never_shell_text() {
     let query = "lofi ñandú \"mix\" 'x' $(touch /tmp/pwned); ls | grep -v nada";
     let media = music::search_media(query);
     assert_eq!(media, format!("ytdl://ytsearch1:{query}"));
-    let argv = music::player_argv(Path::new("/tmp/nova-mpv.sock"), &media);
-    assert_eq!(argv.len(), 6);
-    assert_eq!(argv[5], media);
-    assert_eq!(argv[4], "--input-ipc-server=/tmp/nova-mpv.sock");
+    let argv = music::player_argv(Path::new("/tmp/nova-mpv.sock"), &media, 55.0);
+    assert_eq!(argv.len(), 8);
+    assert_eq!(argv[7], media);
+    assert_eq!(argv[6], "--input-ipc-server=/tmp/nova-mpv.sock");
 }
 
 #[test]

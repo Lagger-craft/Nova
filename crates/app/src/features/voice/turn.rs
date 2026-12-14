@@ -749,7 +749,7 @@ fn spawn_detached(player: &Path, socket: &Path, media: &str) -> std::io::Result<
 
     let mut command = pi_rpc::command(player);
     command
-        .args(music::player_argv(socket, media))
+        .args(music::player_argv(socket, media, music::volume_from_env()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2228,6 +2228,17 @@ mod tests {
         );
     }
 
+    /// One `get_property` read on the live player, for the checks below that
+    /// need a property no tool exposes (`playlist-count`, `playlist-pos`).
+    fn property(music: &Music, name: &str) -> Option<Value> {
+        let request =
+            serde_json::json!({ "command": ["get_property", name], "request_id": 1 }).to_string();
+        match music.ask(&Deadline::new(), 1, &request) {
+            Ok(Answer::Done(data)) => data,
+            _ => None,
+        }
+    }
+
     /// Live check of the real player path, without a model and without a
     /// microphone: `cargo test -p nova --bins --locked -- --ignored live_music`.
     /// It plays ten seconds of audio from YouTube and stops the instance it
@@ -2382,6 +2393,115 @@ mod tests {
             music.volume(&serde_json::json!({ "action": "up" })),
             music::nothing_playing()
         );
+    }
+
+    /// Live check of the playlist path and the launch volume, without a model
+    /// and without a microphone: `cargo test -p nova --bins --locked --
+    /// --ignored live_music_playlist`. It needs `NOVA_MUSIC_PLAYLIST` exported
+    /// (the user's radio mix), expands it into a real queue, skips one entry
+    /// and stops what it started. A radio URL takes yt-dlp half a minute to
+    /// list, which is why the poll below is generous and the round is not.
+    #[test]
+    #[ignore = "live: starts a real mpv on the playlist in NOVA_MUSIC_PLAYLIST"]
+    fn live_music_playlist_expands_and_advances() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = Music {
+            socket: music::socket_path(dir.path()),
+            playlist: music::playlist_from_env(),
+            player: player_binary(),
+            downloader: downloader_binary(),
+            io: Player {
+                spawn: Rc::new(spawn_detached),
+                exchange: Rc::new(exchange),
+            },
+        };
+        assert!(
+            music.player.is_some() && music.downloader.is_some(),
+            "mpv and yt-dlp have to be installed for this check"
+        );
+        assert!(
+            music.playlist.is_some(),
+            "export NOVA_MUSIC_PLAYLIST with the user's playlist URL for this check"
+        );
+
+        let started = music.play_playlist();
+        eprintln!("nova: {started}");
+        assert!(started.starts_with("Música: "), "{started}");
+
+        // The launch volume is in the argv, so the player answers with it
+        // before any tool touches it: 55 by default, or whatever
+        // NOVA_MUSIC_VOLUME says.
+        let expected_volume = music::volume_from_env();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut count = 0_u64;
+        let mut played = None;
+        let mut played_path = None;
+        while Instant::now() < deadline {
+            let (now, title, path) = (
+                property(&music, "playlist-count").and_then(|value| value.as_u64()),
+                music::resolved_title(music.title(&Deadline::new(), 1)),
+                property(&music, "path").and_then(|value| value.as_str().map(str::to_owned)),
+            );
+            eprintln!("nova: playlist-count {now:?} title {title:?} path {path:?}");
+            if let Some(now) = now {
+                count = now;
+                played = title;
+                played_path = path;
+                if now > 1 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        // The headline: the mix is a queue, not one song.
+        assert!(count > 1, "mpv did not expand the playlist (count {count})");
+        eprintln!("nova: expanded to {count} entries");
+        let volume = property(&music, "volume").and_then(|value| value.as_f64());
+        eprintln!("nova: volume {volume:?}");
+        assert_eq!(volume, Some(expected_volume));
+        let start_pos = property(&music, "playlist-pos")
+            .and_then(|value| value.as_i64())
+            .expect("a queue has a position");
+
+        // And the next entry really is another entry. `playlist-pos` moves as
+        // soon as mpv accepts the skip; the new entry's title and path only
+        // after it loads, which for a radio entry is seconds later.
+        let next = music.next();
+        eprintln!("nova: {next}");
+        assert_ne!(next, music::no_next(), "music_next has a next entry");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let pos = property(&music, "playlist-pos").and_then(|value| value.as_i64());
+            let title = music::resolved_title(music.title(&Deadline::new(), 1));
+            let path = property(&music, "path").and_then(|value| value.as_str().map(str::to_owned));
+            eprintln!("nova: playlist-pos {start_pos} -> {pos:?} title {title:?} path {path:?}");
+            if let Some(pos) = pos {
+                assert!(pos > start_pos, "playlist-next did not move");
+                if title != played || path != played_path {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the skipped entry never loaded: mpv still reports {played:?}"
+            );
+            std::thread::sleep(Duration::from_secs(1));
+        }
+
+        let stopped = music.stop();
+        eprintln!("nova: {stopped}");
+        assert!(stopped.starts_with("Música: "), "{stopped}");
+
+        // `--idle=no`: the instance exits, so nothing is left running.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match music.ask(&Deadline::new(), 1, &music::title_request(1)) {
+                Err(ExchangeError::Dead(_)) => break,
+                other => eprintln!("nova: still exiting ({other:?})"),
+            }
+            assert!(Instant::now() < deadline, "mpv did not exit after stop");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     #[test]

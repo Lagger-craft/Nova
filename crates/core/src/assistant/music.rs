@@ -3,8 +3,10 @@
 //! Spanish text the model reads back.
 //!
 //! Deterministic on purpose, like the rest of this module: no process is
-//! spawned, no socket is opened and no environment is read here. The app owns
-//! the spawn, the socket and its timeouts (see
+//! spawned and no socket is opened here. The only environment read is through
+//! the `*_from_env` resolvers ([`playlist_from_env`], [`volume_from_env`]),
+//! each of them a thin wrapper over an injected lookup the tests drive. The
+//! app owns the spawn, the socket and its timeouts (see
 //! `crates/app/src/features/voice/turn.rs`); the pure parts are [`player_argv`],
 //! the request builders, [`parse_reply`] and the texts.
 //!
@@ -21,6 +23,12 @@ use serde_json::{Value, json};
 /// The user's fixed playlist, a URL. Unset (or blank): `play_playlist` says
 /// no playlist is configured instead of guessing one.
 pub const ENV_MUSIC_PLAYLIST: &str = "NOVA_MUSIC_PLAYLIST";
+/// The volume a freshly spawned player starts at, in percent. Unset (or
+/// blank, or not a number): [`DEFAULT_VOLUME`].
+pub const ENV_MUSIC_VOLUME: &str = "NOVA_MUSIC_VOLUME";
+/// Where the music starts: the user wants it at 55 % instead of mpv's own
+/// 100 %. `music_volume` still moves it afterwards.
+pub const DEFAULT_VOLUME: f64 = 55.0;
 /// The player the music tools drive.
 pub const PLAYER_PROGRAM: &str = "mpv";
 /// What resolves a search into a stream: mpv's own yt-dlp hook runs it.
@@ -30,6 +38,14 @@ pub const DOWNLOADER_PROGRAM: &str = "yt-dlp";
 pub const SOCKET_FILE: &str = "nova-mpv.sock";
 /// `yt-dlp`'s search pseudo-URL: the first YouTube result for a query.
 pub const SEARCH_PREFIX: &str = "ytdl://ytsearch1:";
+/// What tells mpv's yt-dlp hook to load the whole playlist a URL names.
+/// Measured on mpv v0.42.0: without it a `…&list=RD…&start_radio=1` URL came
+/// up with `playlist-count` 1 and `playlist-next` was refused, so the mix the
+/// user picked played as a single song. `mpv` passes `--ytdl-raw-options`
+/// straight to `yt-dlp`, where `key=` with an empty value is the flag itself
+/// (`--yes-playlist`), which expands the list; on a `ytsearch1:` media it is a
+/// no-op because there is one result to load.
+pub const YTDL_RAW_OPTIONS: &str = "--ytdl-raw-options=yes-playlist=";
 /// Budget for one whole music tool call. The player is never awaited longer
 /// than this: a slow or dead mpv degrades to a sentence instead of stalling
 /// the voice round.
@@ -152,13 +168,13 @@ pub fn playlist_media(url: &str) -> String {
     url.trim().to_owned()
 }
 
-/// The arguments that start the detached player on `media` listening on
-/// `socket`. The program name is not included; the caller spawns
+/// The arguments that start the detached player on `media`, at `volume`, and
+/// listening on `socket`. The program name is not included; the caller spawns
 /// [`PLAYER_PROGRAM`] with these.
 ///
 /// Every element is one argument: the media is never split and no shell reads
 /// it, so a query can carry spaces, quotes or a ñ without escaping.
-pub fn player_argv(socket: &Path, media: &str) -> Vec<String> {
+pub fn player_argv(socket: &Path, media: &str, volume: f64) -> Vec<String> {
     vec![
         "--no-video".to_owned(),
         "--force-window=no".to_owned(),
@@ -166,9 +182,21 @@ pub fn player_argv(socket: &Path, media: &str) -> Vec<String> {
         // One instance per playback: it exits when the track ends, so a dead
         // socket means nothing is playing instead of an idle player.
         "--idle=no".to_owned(),
+        // The launch volume, so a fresh player is already at it before the
+        // first track instead of after it.
+        volume_arg(volume),
+        YTDL_RAW_OPTIONS.to_owned(),
         format!("--input-ipc-server={}", socket.display()),
         media.to_owned(),
     ]
+}
+
+/// `--volume=<n>`: the option that puts a freshly spawned player at `percent`,
+/// [clamped](clamp_volume) to what mpv accepts and written as a whole percent
+/// when it is one (`--volume=55`, not `--volume=55.0`). After that the volume
+/// belongs to the `music_volume` tool and its IPC requests.
+pub fn volume_arg(percent: f64) -> String {
+    format!("--volume={}", volume_number(percent))
 }
 
 /// How `loadfile` treats the playlist: a new play replaces what is there.
@@ -404,6 +432,27 @@ pub fn resolve_playlist(getenv: impl Fn(&str) -> Option<String>) -> Option<Strin
     getenv(ENV_MUSIC_PLAYLIST)
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+}
+
+/// [`ENV_MUSIC_VOLUME`] from the process environment, for the spawn.
+pub fn volume_from_env() -> f64 {
+    resolve_volume(|name| std::env::var(name).ok())
+}
+
+/// The volume a fresh player starts at: the setting read the same forgiving
+/// way as the playlist — trimmed, and unset or blank meaning the default —
+/// plus the two cases a percent can arrive as and still not be one: text that
+/// is not a number (`alto`, `55%`) and a number mpv cannot use (`NaN`, `inf`)
+/// both fall back to [`DEFAULT_VOLUME`] instead of to silence. A real number
+/// is [clamped](clamp_volume) to mpv's range, so `200` starts at 130 and `-5`
+/// at 0.
+pub fn resolve_volume(getenv: impl Fn(&str) -> Option<String>) -> f64 {
+    getenv(ENV_MUSIC_VOLUME)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map_or(DEFAULT_VOLUME, clamp_volume)
 }
 
 /// Whether the music tools can run at all: `mpv` has to be installed.

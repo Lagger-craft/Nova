@@ -119,9 +119,13 @@ The assistant also plays music, with `mpv` and `yt-dlp` installed: a question
 like "poné música de lofi" searches YouTube and plays the top result, while
 `NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
 playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
-track. "Subí el volumen", "ponela al 40 %" and "silenciá la música" move that
-player's own volume (0–130, in steps of 15) or mute it; the app prepares and
-speaks the percentage that really ended up set, and it never touches the
+track. Playlist URLs are opened as whole playlists, not as the single video
+they start with: a YouTube radio mix (`…&list=RD…&start_radio=1`) becomes a
+queue the assistant can skip through. Every player starts at 55 % of its own
+volume; `NOVA_MUSIC_VOLUME` (0–130) changes that starting point for new
+players. "Subí el volumen", "ponela al 40 %" and "silenciá la música" move
+that player's own volume (0–130, in steps of 15) or mute it; the app prepares
+and speaks the percentage that really ended up set, and it never touches the
 system volume. One detached `mpv` serves the whole session on
 `$XDG_RUNTIME_DIR/nova-mpv.sock`; without `mpv`, or with a playlist nobody
 configured, the assistant says so instead of pretending to play something,

@@ -108,6 +108,20 @@ L5 — User adds S3 (music search + fixed playlist URL). Environment prepared by
 yt-dlp 2026.12.12 via uv into ~/.local/bin, ~/.config/yt-dlp/config with `--js-runtimes node`
 (node v26 present; warning gone, live search verified twice), mpv 0.42 + playerctl already
 installed. The playlist URL itself still pending from the user (NOVA_MUSIC_PLAYLIST).
+L10 — User reported 100% volume while T6 was still running — expected: the installed binary
+predated the default; explained and the workaround ("ponelo al 55") is the T5 tool. T6 then
+landed (1c8512e1; parent spot 42 assistant tests): NOVA_MUSIC_VOLUME default 55 injected as
+--volume= (live get_property volume=55.0/80.0), and --ytdl-raw-options=yes-playlist= makes
+the RD radio queue (playlist-count 1 BEFORE with next refusing, 679-2131 AFTER with
+playlist-pos advancing 0→1, path+title change, honest "pasé a la siguiente pista"). Writer
+flagged (fixed as micro-unit mxmji78v, ADR-0003 separate commit): during the 20-40 s radio
+expansion mpv reports media-title `watch?v=...` which resolved_title treated as a real
+title. Expansion delay means play_playlist may reply started_unconfirmed first — accepted.
+L11 — Micro-fix committed 0f7a3f06 (parent spot 44 assistant tests, RED→GREEN behavioral):
+resolved_title also rejects URL-shaped media-titles (markers `?v=`, `%3Fv=`, `youtu.be/`,
+`list=RD`; NOT the word "watch" — regression-guard-tested), so during radio expansion the
+assistant says its pending text instead of reading the raw identifier. Final release
+rebuilding+installing (job-10).
 L6 — T4 committed (9b7b0b4b core music + bddfa1e7 app tools; writer's live sequence with
 real mpv IPC captures; parent spot re-used the report's 34 assistant + 29 turn results).
 Parent then live-proved the REAL playlist path with the user's URL (NOVA_MUSIC_PLAYLIST set

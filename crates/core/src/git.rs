@@ -3,15 +3,16 @@
 //! pane. The app runs `git`; this module only reads its output. `status`
 //! covers porcelain v1/v2 and numstat, `refs` branches, remotes, tags,
 //! stashes, worktrees and submodules, `log` commits and their graph's lanes,
-//! `ops` the Git pane's operations and a commit's changed files, `commit`
-//! the Changes tab's commit button, `avatar` where an author's picture comes
-//! from.
+//! `ops` the Git pane's operations and a commit's changed files, `pr` the
+//! pull requests `gh` opens and its output, `commit` the Changes tab's
+//! commit button, `avatar` where an author's picture comes from.
 
 pub mod activity;
 pub mod avatar;
 pub mod commit;
 pub mod log;
 pub mod ops;
+pub mod pr;
 pub mod refs;
 pub mod repo;
 pub mod status;

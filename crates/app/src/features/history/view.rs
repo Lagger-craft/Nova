@@ -467,6 +467,7 @@ impl HistoryView {
             .as_ref()
             .map_or((0, 0), |(_, ahead, behind)| (*ahead, *behind));
         let has_remote = !history.remotes.is_empty();
+        let has_github = history.github.is_some();
         let tool = |id: &'static str, icon: IconName, label: String, tip: String| {
             ActionButton::new(id)
                 .ghost()
@@ -621,6 +622,13 @@ impl HistoryView {
                             })
                     };
                     let mut menu = menu
+                        .item(item(
+                            "git.pr.action",
+                            IconName::GitPullRequest,
+                            !busy && has_github,
+                            |this, window, cx| this.create_pr(window, cx),
+                        ))
+                        .separator()
                         .item(item(
                             "history.tool.fetch_tip",
                             IconName::CloudDownload,

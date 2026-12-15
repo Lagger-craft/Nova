@@ -140,6 +140,8 @@ pub struct HistoryView {
     prompt: Option<ops::Prompt>,
     /// Git LFS is installed; its commands show in the ⋯ menu.
     lfs: bool,
+    /// The GitHub CLI (`gh`) is installed; pull requests can be opened.
+    gh: bool,
     /// Code editors installed, for "Open in …".
     ides: Rc<Vec<ides::Installed>>,
     /// What the activity strip shows.
@@ -241,6 +243,7 @@ impl HistoryView {
             outcome: None,
             prompt: None,
             lfs: false,
+            gh: false,
             ides: Rc::default(),
             activity_source: Source::Repository,
             repo_days: None,
@@ -256,15 +259,18 @@ impl HistoryView {
         };
         this.reload(cx);
         cx.spawn(async move |this, cx| {
-            let (lfs, ides) = cx
+            let (lfs, gh, ides) = cx
                 .background_executor()
                 .spawn(async move {
-                    let lfs = git::toplevel(&cwd).is_some_and(|top| git::ops::lfs_available(&top));
-                    (lfs, ides::detect())
+                    let top = git::toplevel(&cwd);
+                    let lfs = top.as_ref().is_some_and(|top| git::ops::lfs_available(top));
+                    let gh = top.as_ref().is_some_and(|top| git::pr::available(top));
+                    (lfs, gh, ides::detect())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.lfs = lfs;
+                this.gh = gh;
                 this.ides = Rc::new(ides);
                 cx.notify();
             });

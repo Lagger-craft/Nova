@@ -5,15 +5,18 @@
 use std::path::Path;
 
 use gentle_core::git::ops::{InProgress, PullMode, ResetMode, explain_prompt, replace_subject};
+use gentle_core::git::pr::{PrRequest, confirmation, default_title, error_text};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::*;
 
 use super::{HistoryView, Outcome};
 use crate::features::git;
 use crate::shared::language;
 use crate::shared::pane::{AskAgent, OpenCommitDiff, OpenTerminalAt};
+use crate::shared::ui;
 
 /// What the inline prompt asks for.
 #[derive(Clone)]
@@ -211,6 +214,177 @@ impl HistoryView {
                 true
             })
         });
+    }
+
+    /// The pull request dialog: base branch, title and optional body, and the
+    /// T4 confirmation before `gh pr create` runs. Without `gh` a one-line
+    /// notice says how to install it; a branch not on GitHub yet offers the
+    /// existing confirmed push first.
+    pub(super) fn create_pr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let gh = self.gh;
+        let Some(read) = self.read().map(|history| {
+            (
+                history.github.clone(),
+                history.current.clone(),
+                history.pushed,
+                history.base_branch.clone(),
+                history.head_subject.clone(),
+            )
+        }) else {
+            return;
+        };
+        let (github, branch, pushed, base_branch, head_subject) = read;
+        let Some(repo) = github else {
+            self.outcome = Some(Outcome::Failed(language::text(
+                cx,
+                "git.pr.error.no_remote",
+            )));
+            cx.notify();
+            return;
+        };
+        let Some(branch) = branch else {
+            self.outcome = Some(Outcome::Failed(language::text(
+                cx,
+                "git.pr.error.no_branch",
+            )));
+            cx.notify();
+            return;
+        };
+        if !gh {
+            self.outcome = Some(Outcome::Failed(language::text(cx, "git.pr.gh_missing")));
+            cx.notify();
+            return;
+        }
+        if !pushed {
+            // The branch has to be on GitHub before a pull request can point
+            // at it: offer the existing confirmed push first.
+            self.confirm_push(window, cx);
+            return;
+        }
+        let title_default = default_title(&branch, head_subject.as_deref());
+        let base = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "git.pr.field.base"))
+                .default_value(base_branch.clone())
+        });
+        let title = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "git.pr.field.title"))
+                .default_value(title_default)
+        });
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder(language::text(cx, "git.pr.field.body"))
+        });
+        let confirm = confirmation(&base_branch, &branch, Some(&repo), &|key| {
+            language::text(cx, key)
+        });
+        let this = cx.entity().downgrade();
+        let head = branch.clone();
+        let first = std::cell::Cell::new(true);
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            if first.replace(false) {
+                base.update(cx, |state, cx| state.focus(window, cx));
+            }
+            let (base, title, body) = (base.clone(), title.clone(), body.clone());
+            let (this, head) = (this.clone(), head.clone());
+            let labelled = |label: String, field: AnyElement| {
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().text_color(ui::muted()).child(label))
+                    .child(field)
+            };
+            alert
+                .title(confirm.title.clone())
+                .description(confirm.description.clone())
+                .child(
+                    v_flex()
+                        .pt_2()
+                        .gap_2()
+                        .child(labelled(
+                            language::text(cx, "git.pr.field.base"),
+                            ui::field()
+                                .h(rems(28. / 16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&base).appearance(false).small()),
+                                )
+                                .into_any_element(),
+                        ))
+                        .child(labelled(
+                            language::text(cx, "git.pr.field.title"),
+                            ui::field()
+                                .h(rems(28. / 16.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&title).appearance(false).small()),
+                                )
+                                .into_any_element(),
+                        ))
+                        .child(labelled(
+                            language::text(cx, "git.pr.field.body"),
+                            ui::field()
+                                .child(Textarea::new(&body).appearance(false).small())
+                                .into_any_element(),
+                        )),
+                )
+                .ok_text(confirm.ok.clone())
+                .ok_variant(ButtonVariant::Info)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let request = PrRequest {
+                        base: base.read(cx).value().trim().to_string(),
+                        head: head.clone(),
+                        title: title.read(cx).value().trim().to_string(),
+                        body: body.read(cx).value().trim().to_string(),
+                    };
+                    if let Some(key) = request.missing() {
+                        let _ = this.update(cx, |this, cx| {
+                            this.outcome = Some(Outcome::Failed(language::text(cx, key)));
+                            cx.notify();
+                        });
+                        return false;
+                    }
+                    let _ = this.update(cx, |this, cx| this.run_pr(request, cx));
+                    true
+                })
+        });
+    }
+
+    /// Run `gh pr create` off the UI thread; the footer reports the pull
+    /// request URL, or why it wasn't created.
+    fn run_pr(&mut self, request: PrRequest, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let top = self.toplevel.clone();
+        self.busy = Some("git.pr.creating");
+        self.outcome = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { git::pr::create(&top, &request) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                this.outcome = Some(match result {
+                    Ok(url) => {
+                        Outcome::Done(format!("{}: {url}", language::text(cx, "git.pr.created")))
+                    }
+                    Err(raw) => Outcome::Failed(error_text(&raw, &|key| language::text(cx, key))),
+                });
+                this.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn switch(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -663,6 +837,7 @@ fn short(hash: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{HistoryView, Outcome};
+    use crate::shared::language;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, VisualTestContext, Window, WindowOptions};
     use std::cell::RefCell;
@@ -714,7 +889,10 @@ mod tests {
             upstream: Some(("origin/main".into(), 1, 0)),
             remotes: vec!["origin".into()],
             in_progress: None,
-            github: None,
+            github: Some(("owner".into(), "repo".into())),
+            pushed: true,
+            head_subject: Some("Add pull requests".into()),
+            base_branch: "main".into(),
         }
     }
 
@@ -813,6 +991,127 @@ mod tests {
                 assert!(
                     matches!(view.outcome, Some(Outcome::Failed(_))),
                     "confirming must run git"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Creating a pull request asks before running: without `gh` the footer
+    /// carries the install hint, a branch not pushed yet offers the existing
+    /// push confirmation, no GitHub remote says so, and cancelling the dialog
+    /// runs nothing.
+    #[gpui::test]
+    fn creating_a_pull_request_asks_first_and_needs_gh(cx: &mut gpui_kit::TestAppContext) {
+        let root = scratch("pull-request");
+        let root_for_view = root.clone();
+        let (view, mut cx) = windowed(cx, move |window, cx| {
+            HistoryView::new(root_for_view, window, cx)
+        });
+
+        // No gh: a one-line notice with the install hint, no dialog.
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.history = Some(Some(snapshot()));
+                view.gh = false;
+                view.busy = None;
+                view.outcome = None;
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.create_pr(window, cx));
+            assert!(!window.has_active_dialog(cx), "without gh no dialog opens");
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let hint = language::text(cx, "git.pr.gh_missing");
+                assert!(
+                    matches!(&view.outcome, Some(Outcome::Failed(text)) if *text == hint),
+                    "missing gh must say so"
+                );
+                assert!(
+                    hint.contains("cli.github.com"),
+                    "the notice carries the install hint: {hint}"
+                );
+                assert!(!hint.contains('\n'), "one line: {hint}");
+                view.outcome = None;
+                view.history = Some(Some(snapshot()));
+                view.gh = true;
+            });
+        });
+
+        // With gh, a GitHub remote and a pushed branch: the dialog asks first.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.create_pr(window, cx));
+            assert!(
+                window.has_active_dialog(cx),
+                "creating a pull request asks first"
+            );
+            assert!(view.read_with(cx, |view, _| view.busy.is_none()));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx), "escape closes the dialog");
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.outcome.is_none(), "cancel must run no gh command");
+            });
+        });
+
+        // Not pushed yet: the existing confirmed push is offered instead.
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                let mut history = snapshot();
+                history.pushed = false;
+                history.upstream = None;
+                view.history = Some(Some(history));
+                view.gh = true;
+                view.busy = None;
+                view.outcome = None;
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.create_pr(window, cx));
+            assert!(
+                window.has_active_dialog(cx),
+                "an unpushed branch offers the push confirmation"
+            );
+            assert!(view.read_with(cx, |view, _| view.busy.is_none()));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.outcome.is_none(), "cancel must run no git command");
+            });
+        });
+
+        // No GitHub remote: the footer says why instead of doing nothing.
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                let mut history = snapshot();
+                history.github = None;
+                view.history = Some(Some(history));
+                view.gh = true;
+                view.busy = None;
+                view.outcome = None;
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.create_pr(window, cx));
+            assert!(!window.has_active_dialog(cx));
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let expected = language::text(cx, "git.pr.error.no_remote");
+                assert!(
+                    matches!(&view.outcome, Some(Outcome::Failed(text)) if *text == expected),
+                    "a missing GitHub remote must say so"
                 );
             });
         });

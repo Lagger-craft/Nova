@@ -48,6 +48,13 @@ pub struct History {
     /// `(owner, repository)` when the main remote is on GitHub: its API
     /// names the accounts behind commit authors.
     pub github: Option<(String, String)>,
+    /// The current branch exists on the main remote (it was pushed).
+    pub pushed: bool,
+    /// HEAD's last commit summary, the pull request title's default.
+    pub head_subject: Option<String>,
+    /// The branch a pull request merges into by default: the remote's
+    /// default branch, else `main` or `master`, else another local branch.
+    pub base_branch: String,
 }
 
 impl History {
@@ -154,12 +161,49 @@ pub fn history_mode(
     let remotes: Vec<String> = git(toplevel, &["remote"])
         .map(|raw| raw.lines().map(str::to_string).collect())
         .unwrap_or_default();
-    let github = remotes
+    // The main remote is `origin` when there is one, else the first.
+    let main_remote = remotes
         .iter()
         .find(|r| *r == "origin")
         .or(remotes.first())
+        .cloned();
+    let github = main_remote
+        .as_ref()
         .and_then(|remote| git(toplevel, &["remote", "get-url", remote]))
         .and_then(|url| github_repo(&url));
+    let pushed = match (current.as_deref(), main_remote.as_deref()) {
+        (Some(branch), Some(remote)) => git(
+            toplevel,
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("refs/remotes/{remote}/{branch}"),
+            ],
+        )
+        .is_some(),
+        _ => false,
+    };
+    let head_subject = git(toplevel, &["log", "-1", "--format=%s", "HEAD"])
+        .map(|subject| subject.trim().to_string())
+        .filter(|subject| !subject.is_empty());
+    let remote_head = main_remote.as_deref().and_then(|remote| {
+        git(
+            toplevel,
+            &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")],
+        )
+        .map(|name| {
+            let name = name.trim().to_string();
+            let prefix = format!("refs/remotes/{remote}/");
+            name.strip_prefix(&prefix).unwrap_or(&name).to_string()
+        })
+        .filter(|name| !name.is_empty())
+    });
+    let base_branch = gentle_core::git::pr::default_base(
+        remote_head.as_deref(),
+        &branches,
+        current.as_deref().unwrap_or(""),
+    );
     Some(History {
         commits,
         total,
@@ -170,6 +214,9 @@ pub fn history_mode(
         upstream,
         remotes,
         github,
+        pushed,
+        head_subject,
+        base_branch,
         in_progress: in_progress(toplevel),
     })
 }

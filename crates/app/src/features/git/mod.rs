@@ -5,7 +5,8 @@
 //! parent runs `git` and finds the top level; `snapshot` builds the right
 //! rail's change list, `changes` reads and acts on the work tree for the
 //! Changes tab, `refs` lists and acts on the Branches tab's refs, `log`
-//! reads the commits for the Git pane, and `ops` runs the Git pane's actions.
+//! reads the commits for the Git pane, `ops` runs the Git pane's actions,
+//! `pr` opens pull requests with the GitHub CLI.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,6 +14,7 @@ use std::process::Stdio;
 mod changes;
 mod log;
 pub mod ops;
+pub mod pr;
 mod publish;
 mod refs;
 mod snapshot;

@@ -3613,8 +3613,13 @@
   "files.tree.tab.changes": "Changes",
   "files.tree.tab.branches": "Branches",
   "files.tree.tab.history": "History",
+  "session.voice.mode.assistant": "Voice: parallel assistant",
+  "session.voice.mode.dictate": "Voice: dictate to the agent",
+  "session.voice.mode.tooltip.assistant": "Voice mode: parallel assistant. Click to dictate to the agent.",
+  "session.voice.mode.tooltip.dictate": "Voice mode: dictate to the agent. Click to use the parallel assistant.",
   "voice.notice.llm_failed": "Couldn't get a reply: {}",
   "voice.notice.no_speech": "No speech detected in the recording.",
   "voice.notice.recording_failed": "Recording failed: {}",
+  "voice.notice.session_gone": "The session you were dictating to is no longer open.",
   "voice.notice.transcription_failed": "Transcription failed: {}"
 }

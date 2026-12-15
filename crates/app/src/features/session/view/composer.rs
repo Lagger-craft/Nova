@@ -29,6 +29,7 @@ use crate::shared::language;
 use crate::shared::ui;
 use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
+use gentle_core::voice::VoiceMode;
 
 impl SessionView {
     /// While the agent works a light runs round the composer's action
@@ -336,6 +337,32 @@ impl SessionView {
             }
             rows
         })
+    }
+
+    /// The per-tab voice mode toggle (S3): parallel assistant (default) or
+    /// dictating into this agent session. Icon-only with a tooltip naming the
+    /// current mode; accent while dictating.
+    fn render_voice_mode(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mode = self.voice_mode;
+        let dictating = mode == VoiceMode::Dictate;
+        let tooltip = language::text(
+            cx,
+            match mode {
+                VoiceMode::Assistant => "session.voice.mode.tooltip.assistant",
+                VoiceMode::Dictate => "session.voice.mode.tooltip.dictate",
+            },
+        );
+        Button::new("voice-mode")
+            .ghost()
+            .xsmall()
+            .text_color(if dictating { ui::accent() } else { ui::muted() })
+            .icon(Icon::new(if dictating {
+                IconName::Mic
+            } else {
+                IconName::AudioLines
+            }))
+            .tooltip(tooltip)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_voice_mode(cx)))
     }
 
     /// The strip's tiles: numbered image thumbnails, then the files in the
@@ -656,6 +683,7 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        let voice = self.render_voice_mode(cx);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
             .min_w_0()
@@ -763,6 +791,7 @@ impl SessionView {
                             .child(
                                 row()
                                     .child(attach)
+                                    .child(voice)
                                     .child(controls)
                                     .child(spacer())
                                     .children(ring)
@@ -794,6 +823,7 @@ impl SessionView {
                                 .bg(ui::border()),
                         )
                         .child(attach)
+                        .child(voice)
                         .child(spacer())
                         .children(ring)
                         .children(usage)
@@ -835,7 +865,11 @@ impl SessionView {
                                 .child("❀"),
                         )
                         .child(segment(div()).min_w_0().flex_shrink(1.).child(controls))
-                        .child(segment(div()).px_1().child(attach))
+                        .child(
+                            segment(div())
+                                .px_1()
+                                .child(h_flex().gap_1().child(attach).child(voice)),
+                        )
                         .child(spacer())
                         .children(ring)
                         .children(usage.map(|usage| {
@@ -899,6 +933,7 @@ impl SessionView {
                         // text: each in a box as tall as one line with the
                         // text area's padding.
                         .child(on_text_line(attach))
+                        .child(on_text_line(voice))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -939,6 +974,7 @@ impl SessionView {
                         row()
                             .px_0p5()
                             .child(attach)
+                            .child(voice)
                             .child(spacer())
                             .children(ring)
                             .children(usage)

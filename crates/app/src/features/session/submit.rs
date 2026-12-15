@@ -271,6 +271,21 @@ impl SessionView {
         attachments::with_files(text, files, &self.cwd, self.runs_on.as_ref())
     }
 
+    /// Submit a voice transcription through the normal submission path: the
+    /// text goes into the composer and [`Self::submit`] handles it exactly as
+    /// if the person had typed it and pressed Enter (S3).
+    pub fn submit_dictation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text.to_string(), window, cx)
+        });
+        self.submit(window, cx);
+        cx.notify();
+    }
+
     /// Text from outside the composer (`-p`, a later launch's prompt): runs
     /// the way typing it would, `!` shell commands included.
     pub(super) fn run_text(&mut self, text: String, cx: &mut Context<Self>) {

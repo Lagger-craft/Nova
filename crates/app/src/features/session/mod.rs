@@ -11,10 +11,12 @@ use gpui_kit::*;
 use pi_rpc::desktop_rpc::DesktopMethod;
 use pi_rpc::{UiAnswer, UiMethod};
 
+use crate::features::voice::VoiceTarget;
 use crate::shared::{language, ui};
 use gentle_core::double_interrupt::{self, Outcome};
 use gentle_core::skill_source::{SkillScope, SkillSource};
 use gentle_core::transcript::{NoticeLevel, Transcript};
+use gentle_core::voice::VoiceMode;
 
 mod agents;
 mod agents_dock;
@@ -217,6 +219,12 @@ pub struct SessionView {
     /// of its session id and them (`rpc::conversation_key`).
     remote_shown: Option<(usize, u64)>,
     composer: Entity<TextareaState>,
+    /// How the voice hotkey reaches this session (S3): the parallel assistant
+    /// (default) or dictation into this agent session with spoken replies.
+    voice_mode: VoiceMode,
+    /// While a parallel assistant's synthetic turn is injected, its synthetic
+    /// assistant item must not be spoken again by the session speech path.
+    suppress_voice_speech: bool,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
     /// When the composer last took the keyboard: its pulse plays for
@@ -354,6 +362,48 @@ pub struct SessionView {
     /// it had nothing to show: the chip is hidden without data, so it can't
     /// wait for its card to open (at most once per `PLAN_SEED_EVERY`).
     plan_seed_asked: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+thread_local! {
+    /// Live sessions that can receive voice dictation, keyed by entity id.
+    /// A recording snapshots the id at start; delivery resolves only that id
+    /// (a closed/dropped session upgrades to `None` and is reported gone).
+    static VOICE_SESSIONS:
+        std::cell::RefCell<HashMap<u64, WeakEntity<SessionView>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Snapshot the session identity and voice mode when recording starts (S3/F-A).
+pub(crate) fn snapshot_voice_target(
+    session: Option<&Entity<SessionView>>,
+    cx: &App,
+) -> VoiceTarget {
+    match session {
+        Some(session) => {
+            let id = session.entity_id().as_u64();
+            let weak = session.downgrade();
+            VOICE_SESSIONS.with(|sessions| {
+                let mut sessions = sessions.borrow_mut();
+                sessions.retain(|_, weak| weak.upgrade().is_some());
+                sessions.insert(id, weak);
+            });
+            VoiceTarget::for_session(id, session.read(cx).voice_mode())
+        }
+        None => VoiceTarget::default(),
+    }
+}
+
+/// Deliver to the exact session recorded at start; never consult the active
+/// tab or a different session (S3/F-A).
+pub(crate) fn voice_session_by_id(id: u64) -> Option<Entity<SessionView>> {
+    VOICE_SESSIONS.with(|sessions| {
+        let mut sessions = sessions.borrow_mut();
+        let resolved = sessions.get(&id).and_then(WeakEntity::upgrade);
+        if resolved.is_none() {
+            sessions.remove(&id);
+        }
+        resolved
+    })
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
@@ -547,6 +597,8 @@ impl SessionView {
             keep_running: false,
             remote_shown: None,
             composer,
+            voice_mode: VoiceMode::default(),
+            suppress_voice_speech: false,
             composer_focused: false,
             composer_pulse: None,
             kisses: Vec::new(),
@@ -618,6 +670,17 @@ impl SessionView {
             this.ensure_started(window, cx);
         }
         this
+    }
+
+    /// This tab's voice mode (S3).
+    pub(crate) fn voice_mode(&self) -> VoiceMode {
+        self.voice_mode
+    }
+
+    /// Switch between the parallel assistant and dictating into this session.
+    pub(crate) fn toggle_voice_mode(&mut self, cx: &mut Context<Self>) {
+        self.voice_mode = self.voice_mode.toggled();
+        cx.notify();
     }
 
     /// A language chosen later reaches the prompts this tab keeps between

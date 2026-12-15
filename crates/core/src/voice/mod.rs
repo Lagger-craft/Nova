@@ -408,6 +408,124 @@ pub fn wav_frame_count(bytes: &[u8]) -> Option<usize> {
     None
 }
 
+/// How the voice hotkey reaches the conversation for one session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VoiceMode {
+    /// The existing local voice round: transcribe, ask the configured LLM
+    /// directly, and inject the turn into the conversation.
+    #[default]
+    Assistant,
+    /// Dictation into the active agent session: the transcript is submitted
+    /// like a typed prompt and the session's replies are spoken.
+    Dictate,
+}
+
+impl VoiceMode {
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Assistant => Self::Dictate,
+            Self::Dictate => Self::Assistant,
+        }
+    }
+
+    /// Whether completed replies of the agent session are spoken.
+    pub const fn speaks_session_replies(self) -> bool {
+        matches!(self, Self::Dictate)
+    }
+
+    /// The locale key naming this mode in the composer control.
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Assistant => "session.voice.mode.assistant",
+            Self::Dictate => "session.voice.mode.dictate",
+        }
+    }
+}
+
+/// Why a completed transcript item is not spoken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechSkip {
+    /// TTS is disabled (`NOVA_VOICE=0` or config unavailable).
+    Disabled,
+    /// The person is recording: current speech is suppressed/interrupted.
+    Recording,
+    /// The parallel assistant's round speaks its own reply.
+    ParallelMode,
+    /// Only completed assistant messages are spoken.
+    NotAssistant,
+    /// Still streaming: wait for its end.
+    Streaming,
+    /// The provider errored/aborted the message.
+    Error,
+    /// Intermediate tool-calling chatter is tool noise, not a reply.
+    ToolCall,
+    /// No speakable text after removing markdown/code.
+    Empty,
+}
+
+/// What the app should do with a completed transcript item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechPlan {
+    Speak(String),
+    Skip(SpeechSkip),
+}
+
+/// Pure when-to-speak rule for one completed transcript item.
+///
+/// The live guards come first (TTS enabled, not recording, dictate mode), then
+/// the item is accepted only when it is a finished, error-free assistant
+/// message with plain text and no tool calls. Thinking and tool cards are
+/// never spoken; markdown/code-only messages count as empty via
+/// [`sanitize_for_speech`].
+pub fn plan_reply_speech(
+    mode: VoiceMode,
+    tts_enabled: bool,
+    recording: bool,
+    item: &crate::transcript::Item,
+) -> SpeechPlan {
+    use crate::transcript::{Block, Item};
+
+    if !tts_enabled {
+        return SpeechPlan::Skip(SpeechSkip::Disabled);
+    }
+    if recording {
+        return SpeechPlan::Skip(SpeechSkip::Recording);
+    }
+    if !mode.speaks_session_replies() {
+        return SpeechPlan::Skip(SpeechSkip::ParallelMode);
+    }
+    let Item::Assistant {
+        blocks,
+        streaming,
+        error,
+    } = item
+    else {
+        return SpeechPlan::Skip(SpeechSkip::NotAssistant);
+    };
+    if *streaming {
+        return SpeechPlan::Skip(SpeechSkip::Streaming);
+    }
+    if error.is_some() {
+        return SpeechPlan::Skip(SpeechSkip::Error);
+    }
+    if blocks.iter().any(|block| matches!(block, Block::ToolCall)) {
+        return SpeechPlan::Skip(SpeechSkip::ToolCall);
+    }
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
+    if text.is_empty() || sanitize_for_speech(text).is_empty() {
+        return SpeechPlan::Skip(SpeechSkip::Empty);
+    }
+    SpeechPlan::Speak(text.to_owned())
+}
+
 /// Voice settings resolved from Nova's environment knobs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoiceConfig {

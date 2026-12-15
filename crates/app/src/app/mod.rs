@@ -327,6 +327,26 @@ pub fn run(
             })
             .detach();
         }
+        if let Some(targets) = push_to_talk::subscribe_targets() {
+            let target_workspace = voice_workspace.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(reply) = targets.recv().await {
+                    let target = cx.update(|cx| {
+                        target_workspace
+                            .update(cx, |workspace, cx| {
+                                let session = workspace.active_session();
+                                crate::features::session::snapshot_voice_target(
+                                    session.as_ref(),
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_default()
+                    });
+                    let _ = reply.send(target);
+                }
+            })
+            .detach();
+        }
         if let Some(turns) = push_to_talk::subscribe_turns() {
             cx.spawn(async move |cx| {
                 while let Ok(outcome) = turns.recv().await {
@@ -351,6 +371,26 @@ pub fn run(
                                     });
                                     handled = true;
                                 });
+                            }
+                            push_to_talk::VoiceOutcome::Dictate { session: id, text } => {
+                                match crate::features::session::voice_session_by_id(*id) {
+                                    Some(session) => {
+                                        session.update(cx, |session, cx| {
+                                            session.submit_dictation(text, window, cx);
+                                        });
+                                        handled = true;
+                                    }
+                                    None => {
+                                        let message =
+                                            language::text(cx, "voice.notice.session_gone");
+                                        window
+                                            .push_notification(Notification::warning(message), cx);
+                                        eprintln!(
+                                            "nova: dictated prompt dropped: session {id} is gone"
+                                        );
+                                        handled = true;
+                                    }
+                                }
                             }
                         });
                     });

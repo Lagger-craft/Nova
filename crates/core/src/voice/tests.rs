@@ -193,3 +193,139 @@ fn model_presence_error_names_both_files_and_download_url() {
     // The public check over the real filesystem fails with the same message.
     assert!(require_models(root).is_err());
 }
+
+#[test]
+fn voice_mode_defaults_to_the_parallel_assistant_and_toggles() {
+    assert_eq!(VoiceMode::default(), VoiceMode::Assistant);
+    assert!(!VoiceMode::Assistant.speaks_session_replies());
+    assert!(VoiceMode::Dictate.speaks_session_replies());
+    assert_eq!(VoiceMode::Assistant.toggled(), VoiceMode::Dictate);
+    assert_eq!(VoiceMode::Dictate.toggled(), VoiceMode::Assistant);
+    assert_eq!(
+        VoiceMode::Assistant.label_key(),
+        "session.voice.mode.assistant"
+    );
+    assert_eq!(VoiceMode::Dictate.label_key(), "session.voice.mode.dictate");
+}
+
+fn assistant(blocks: Vec<crate::transcript::Block>) -> crate::transcript::Item {
+    crate::transcript::Item::Assistant {
+        blocks,
+        streaming: false,
+        error: None,
+    }
+}
+
+#[test]
+fn reply_speech_speaks_only_plain_finished_assistant_text() {
+    use crate::transcript::Block;
+
+    let spoken = assistant(vec![
+        Block::Thinking("internal reasoning".into()),
+        Block::Text("Listo: **implementado** y probado.".into()),
+    ]);
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, true, false, &spoken),
+        SpeechPlan::Speak("Listo: **implementado** y probado.".to_string())
+    );
+
+    let two_blocks = assistant(vec![
+        Block::Text("Primera línea.".into()),
+        Block::Text("Segunda línea.".into()),
+    ]);
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, true, false, &two_blocks),
+        SpeechPlan::Speak("Primera línea.\nSegunda línea.".to_string())
+    );
+}
+
+#[test]
+fn reply_speech_skips_noise_streaming_errors_and_empty_text() {
+    use crate::transcript::{Block, Item};
+
+    let streaming = Item::Assistant {
+        blocks: vec![Block::Text("aún escribiendo".into())],
+        streaming: true,
+        error: None,
+    };
+    let failed = Item::Assistant {
+        blocks: vec![Block::Text("parcial".into())],
+        streaming: false,
+        error: Some("provider error".into()),
+    };
+    let with_tool = assistant(vec![
+        Block::Text("Voy a revisar los archivos.".into()),
+        Block::ToolCall,
+    ]);
+    let thinking_only = assistant(vec![Block::Thinking("solo pienso".into())]);
+    let code_only = assistant(vec![Block::Text("```rust\nfn main() {}\n```".into())]);
+    let blank = assistant(vec![Block::Text("  \n".into())]);
+
+    for (item, reason) in [
+        (streaming, SpeechSkip::Streaming),
+        (failed, SpeechSkip::Error),
+        (with_tool, SpeechSkip::ToolCall),
+        (thinking_only, SpeechSkip::Empty),
+        (code_only, SpeechSkip::Empty),
+        (blank, SpeechSkip::Empty),
+    ] {
+        assert_eq!(
+            plan_reply_speech(VoiceMode::Dictate, true, false, &item),
+            SpeechPlan::Skip(reason),
+            "{item:?}"
+        );
+    }
+
+    let tool = Item::Tool {
+        call_id: "call-1".into(),
+        name: "bash".into(),
+        args: serde_json::json!({"command": "cargo test"}),
+        status: crate::transcript::ToolStatus::Done,
+        output: "ok".into(),
+        images: Vec::new(),
+        details: serde_json::Value::Null,
+        duration_ms: Some(1),
+    };
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, true, false, &tool),
+        SpeechPlan::Skip(SpeechSkip::NotAssistant)
+    );
+    assert_eq!(
+        plan_reply_speech(
+            VoiceMode::Dictate,
+            true,
+            false,
+            &Item::User {
+                text: "hola".into(),
+                images: Vec::new(),
+            }
+        ),
+        SpeechPlan::Skip(SpeechSkip::NotAssistant)
+    );
+}
+
+#[test]
+fn reply_speech_respects_mode_tts_and_recording_interruption() {
+    let reply = assistant(vec![crate::transcript::Block::Text("Listo.".into())]);
+
+    // Default/parallel assistant mode keeps its own round's speech path.
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Assistant, true, false, &reply),
+        SpeechPlan::Skip(SpeechSkip::ParallelMode)
+    );
+    // Voice/TTS disabled: silent.
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, false, false, &reply),
+        SpeechPlan::Skip(SpeechSkip::Disabled)
+    );
+    // Recording interrupts/suppresses speech even for a speakable reply.
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, true, true, &reply),
+        SpeechPlan::Skip(SpeechSkip::Recording)
+    );
+    // Disabled wins over recording, both before item inspection.
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Dictate, false, true, &reply),
+        SpeechPlan::Skip(SpeechSkip::Disabled)
+    );
+}

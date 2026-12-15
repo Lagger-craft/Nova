@@ -37,6 +37,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = std::mem::replace(&mut self.suppress_voice_speech, true);
         self.handle_batch(
             turn_events(user_text, reply_text)
                 .into_iter()
@@ -44,6 +45,7 @@ impl SessionView {
             window,
             cx,
         );
+        self.suppress_voice_speech = previous;
     }
 
     /// Apply a batch of backend messages in order, then sync the view and

@@ -18,7 +18,7 @@ use gentle_core::hotkey::{HotkeyAction, HotkeyEvent, PushToTalk};
 use gentle_core::voice::{VoiceError, config_from_env};
 use gpui_kit::App;
 
-use super::{elevenlabs, kokoro, stt, turn};
+use super::{VoiceTarget, stt, turn};
 use crate::features::waifu;
 
 /// The transcript of the last completed round, for T7 to consume.
@@ -44,6 +44,11 @@ pub enum VoiceOutcome {
     Turn {
         user: String,
         reply: String,
+    },
+    /// In dictate mode the transcript goes to the session recorded at start.
+    Dictate {
+        session: u64,
+        text: String,
     },
     /// `key` names the text in the locale catalog; `detail` is the raw
     /// diagnostic appended to it, empty when the text stands alone.
@@ -73,8 +78,25 @@ static HISTORY: OnceLock<HistoryChannel> = OnceLock::new();
 /// model without history: a closed or busy window must not stall the voice.
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The recording target snapshot (session identity + voice mode), answered
+/// by the window when recording starts. No window keeps the default parallel
+/// assistant behavior.
+type TargetReply = std::sync::mpsc::Sender<VoiceTarget>;
+type TargetChannel = (
+    async_channel::Sender<TargetReply>,
+    Mutex<Option<async_channel::Receiver<TargetReply>>>,
+);
+static TARGETS: OnceLock<TargetChannel> = OnceLock::new();
+
 fn history() -> &'static HistoryChannel {
     HISTORY.get_or_init(|| {
+        let (tx, rx) = async_channel::unbounded();
+        (tx, Mutex::new(Some(rx)))
+    })
+}
+
+fn targets() -> &'static TargetChannel {
+    TARGETS.get_or_init(|| {
         let (tx, rx) = async_channel::unbounded();
         (tx, Mutex::new(Some(rx)))
     })
@@ -101,6 +123,17 @@ pub fn subscribe_history() -> Option<async_channel::Receiver<HistoryReply>> {
     history().1.lock().ok()?.take()
 }
 
+/// The GPUI side takes the receiving end once, at startup and answers each
+/// recording-start request with the active session's identity and mode.
+pub fn subscribe_targets() -> Option<async_channel::Receiver<TargetReply>> {
+    targets().1.lock().ok()?.take()
+}
+
+/// Whether a microphone recording is active right now.
+pub fn is_recording() -> bool {
+    super::is_recording()
+}
+
 /// The active session's history, asked of the window right before the
 /// model is called: the first press and every later session switch see the
 /// conversation as it is at that moment. A window that cannot answer
@@ -109,6 +142,17 @@ fn history_text() -> String {
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     if history().0.try_send(reply_tx).is_err() {
         return String::new();
+    }
+    reply_rx.recv_timeout(HISTORY_TIMEOUT).unwrap_or_default()
+}
+
+/// Ask the window for the active session's identity and mode once, at
+/// recording start. A closed or slow window falls back to the default
+/// parallel assistant with no session target.
+fn snapshot_target() -> VoiceTarget {
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    if targets().0.try_send(reply_tx).is_err() {
+        return VoiceTarget::default();
     }
     reply_rx.recv_timeout(HISTORY_TIMEOUT).unwrap_or_default()
 }
@@ -157,6 +201,7 @@ static TOGGLE_CAP: AtomicU64 = AtomicU64::new(0);
 struct Voice {
     machine: PushToTalk,
     recorder: Option<stt::Recorder>,
+    target: VoiceTarget,
     cap: Duration,
     events: async_channel::Sender<HotkeyEvent>,
 }
@@ -205,6 +250,7 @@ pub fn init(cx: &mut App) {
     let mut voice = Voice {
         machine: PushToTalk::new(),
         recorder: None,
+        target: VoiceTarget::default(),
         cap,
         events,
     };
@@ -232,9 +278,15 @@ impl Voice {
         match self.machine.handle(event) {
             HotkeyAction::Start => {
                 waifu::set_listening(true);
+                // Hard stop any ongoing speech/pending synthesis first, and
+                // snapshot the target session + mode at recording start.
+                super::set_recording(true);
+                super::speech::cancel_for_recording();
+                let target = snapshot_target();
                 match stt::start_recording(&wav_path(), None) {
                     Ok(started) => {
                         self.recorder = Some(started);
+                        self.target = target;
                         // A toggle holds no key for the platform layer to
                         // time, so its cap comes from here (S1).
                         if event == HotkeyEvent::Toggled {
@@ -243,6 +295,7 @@ impl Voice {
                     }
                     Err(err) => {
                         eprintln!("nova: could not start recording: {err}");
+                        super::set_recording(false);
                         // S3: nothing is recording, so the machine returns to
                         // idle and a later press can start again.
                         self.machine.start_failed();
@@ -251,10 +304,13 @@ impl Voice {
                 }
             }
             HotkeyAction::Stop => {
+                super::set_recording(false);
                 // A failed start leaves nothing to stop and no round to run.
                 if let Some(started) = self.recorder.take() {
-                    finish(started);
+                    let target = std::mem::take(&mut self.target);
+                    finish(started, target);
                 }
+                self.target = VoiceTarget::default();
                 // Its cap timer, if any, is now stale.
                 disarm_cap();
                 waifu::set_listening(false);
@@ -291,7 +347,7 @@ fn disarm_cap() {
 
 /// Hand the recording to a dedicated round thread. The guard is dropped
 /// there, whether the round succeeds or fails.
-fn finish(recorder: stt::Recorder) {
+fn finish(recorder: stt::Recorder, target: VoiceTarget) {
     let Some(guard) = RoundGuard::claim() else {
         eprintln!("nova: a voice round is still running; dropping this press");
         return;
@@ -300,7 +356,7 @@ fn finish(recorder: stt::Recorder) {
         .name("nova-voice-round".into())
         .spawn(move || {
             let _guard = guard;
-            run_round(recorder);
+            run_round(recorder, target);
         });
     if let Err(err) = spawned {
         eprintln!("nova: could not start the voice round thread: {err}");
@@ -311,7 +367,7 @@ fn finish(recorder: stt::Recorder) {
 /// speak the reply. Every way the round ends early publishes the notice the
 /// window shows (and keeps the diagnostic on the console): the waifu still
 /// returns to idle and the guard still opens for the next press.
-fn run_round(recorder: stt::Recorder) {
+fn run_round(recorder: stt::Recorder, target: VoiceTarget) {
     let wav = match stage(recorder.stop(), RECORDING_FAILED) {
         Ok(wav) => wav,
         Err(notice) => return publish_failure(notice),
@@ -326,6 +382,11 @@ fn run_round(recorder: stt::Recorder) {
     };
     if let Ok(mut slot) = LAST_TRANSCRIPT.lock() {
         *slot = Some(prompt.clone());
+    }
+    if let Some(outcome) = dictate_outcome(target, prompt.clone()) {
+        eprintln!("nova: dictate: {prompt}");
+        publish(outcome);
+        return;
     }
     eprintln!("nova: {prompt}");
 
@@ -367,6 +428,17 @@ fn prompt(text: String) -> Result<String, VoiceOutcome> {
     }
 }
 
+/// Where a transcribed recording goes, decided only from the snapshot taken
+/// at recording start (never from the currently active tab).
+fn dictate_outcome(target: VoiceTarget, prompt: String) -> Option<VoiceOutcome> {
+    target
+        .dictate_session()
+        .map(|session| VoiceOutcome::Dictate {
+            session,
+            text: prompt,
+        })
+}
+
 /// The round's result: the turn to inject, or the notice for a reply the
 /// model did not produce.
 fn outcome(user: String, reply: Result<String, String>) -> VoiceOutcome {
@@ -392,51 +464,22 @@ fn publish_failure(notice: VoiceOutcome) {
     publish(notice);
 }
 
-/// Speak the reply: ElevenLabs when a key is configured, Kokoro otherwise.
-/// Both of them publish the amplitude envelope of the samples they are about
-/// to play, so the mouth follows whichever voice spoke. A failing ElevenLabs
-/// call says why on the console and falls back to Kokoro instead of going
-/// silent. Without a key nothing changes: Kokoro speaks, exactly as today.
-fn speak_reply(reply: &str) {
-    if let Some(config) = elevenlabs::config_from_env() {
-        match elevenlabs::synthesize(&config, reply) {
-            Ok(samples) => {
-                // The mouth opens with the audio, not through the fetch.
-                open_mouth(elevenlabs::envelope_frame_ms(), &samples);
-                if let Err(err) = elevenlabs::play(&samples) {
-                    eprintln!("nova: speech failed: {err}");
-                }
-                waifu::set_speaking(false);
-                return;
-            }
-            Err(failure) => {
-                eprintln!("{}", remote_failure(&failure));
-            }
-        }
-    }
-    let tts = kokoro::KokoroTTS::new();
-    let played = tts.speak_with(reply, |samples| {
-        // Synthesis just finished: open the mouth together with the audio
-        // instead of flapping it through the whole synthesis delay.
-        open_mouth(kokoro::envelope_frame_ms(), samples);
-    });
-    if let Err(err) = played {
-        eprintln!("nova: speech failed: {err}");
-    }
-    waifu::set_speaking(false);
+/// Speak the reply through the shared, serialized speech service. This is
+/// the blocking entry point used by the parallel-assistant round.
+pub fn speak_reply(reply: &str) {
+    super::speech::speak_blocking(reply);
 }
 
-/// Speaking plus its real amplitude timeline: the same frame/hop window for
-/// both voices, measured at each one's sample rate.
-fn open_mouth(frame_ms: u64, samples: &[f32]) {
-    waifu::set_speaking(true);
-    waifu::set_speech_envelope(frame_ms, kokoro::frame_levels(samples));
+/// Queue a reply for speech without blocking (session replies in dictate
+/// mode). Newer replies supersede pending/active speech coherently.
+pub fn speak_reply_async(reply: &str) {
+    super::speech::speak_async(reply);
 }
 
 /// The console line a failed remote call prints before Kokoro speaks the same
 /// reply: the reason is the classifier's own words (status and fixed phrases,
 /// never the server's body), and it says which voice takes over.
-fn remote_failure(failure: &gentle_core::voice::elevenlabs::SpeechFailure) -> String {
+pub(super) fn remote_failure(failure: &gentle_core::voice::elevenlabs::SpeechFailure) -> String {
     format!("nova: elevenlabs speech failed ({failure}); using kokoro")
 }
 
@@ -452,6 +495,8 @@ fn wav_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+
+    use gentle_core::voice::VoiceMode;
 
     use super::*;
 
@@ -540,6 +585,33 @@ mod tests {
         assert!(
             line.contains("using kokoro"),
             "the reply is never left silent: {line}"
+        );
+    }
+
+    #[test]
+    fn a_dictation_outcome_carries_the_recorded_session_and_mode() {
+        let recorded = crate::features::voice::VoiceTarget::for_session(42, VoiceMode::Dictate);
+        assert_eq!(
+            dictate_outcome(recorded, "abre el archivo".into()),
+            Some(VoiceOutcome::Dictate {
+                session: 42,
+                text: "abre el archivo".into(),
+            })
+        );
+        assert_eq!(
+            dictate_outcome(
+                crate::features::voice::VoiceTarget::for_session(42, VoiceMode::Assistant),
+                "texto".into(),
+            ),
+            None,
+            "an assistant-mode recording never becomes dictation"
+        );
+        assert_eq!(
+            dictate_outcome(
+                crate::features::voice::VoiceTarget::default(),
+                "texto".into()
+            ),
+            None
         );
     }
 

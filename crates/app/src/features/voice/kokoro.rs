@@ -121,7 +121,26 @@ pub fn synthesize(
     model: &Path,
     voices: &Path,
 ) -> Result<Vec<f32>, VoiceError> {
+    synthesize_cancellable(text, voice, lang, model, voices, || false)
+}
+
+/// As [`synthesize`], but aborting between batches when `cancelled` turns
+/// true so a new recording does not wait for a whole reply to finish first.
+pub fn synthesize_cancellable(
+    text: &str,
+    voice: &str,
+    lang: &str,
+    model: &Path,
+    voices: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<f32>, VoiceError> {
+    if cancelled() {
+        return Err(VoiceError::new("speech cancelled"));
+    }
     let engine = cached_engine(model, voices)?;
+    if cancelled() {
+        return Err(VoiceError::new("speech cancelled"));
+    }
     let phonemes = espeak::phonemize(text, lang)?;
     let batches = split_phonemes(&phonemes);
     if batches.is_empty() {
@@ -129,6 +148,9 @@ pub fn synthesize(
     }
     let mut audio = Vec::new();
     for batch in batches {
+        if cancelled() {
+            return Err(VoiceError::new("speech cancelled"));
+        }
         let limited: String = batch.chars().take(MAX_PHONEME_LENGTH).collect();
         let tokens = tokenize(&limited);
         let style = engine.style(voice, tokens.len())?;
@@ -161,6 +183,9 @@ pub fn synthesize(
             samples.to_vec()
         };
         audio.extend_from_slice(&trim_silence(&batch_samples));
+        if cancelled() {
+            return Err(VoiceError::new("speech cancelled"));
+        }
     }
     Ok(audio)
 }
@@ -262,6 +287,20 @@ impl KokoroTTS {
         text: &str,
         on_samples: impl FnOnce(&[f32]),
     ) -> Result<(), VoiceError> {
+        self.speak_with_cancel(text, || false, on_samples)
+    }
+
+    /// As [`Self::speak_with`], but aborting synthesis/playback when
+    /// `cancelled` turns true (a recording started or a newer reply came).
+    pub fn speak_with_cancel(
+        &self,
+        text: &str,
+        cancelled: impl Fn() -> bool,
+        on_samples: impl FnOnce(&[f32]),
+    ) -> Result<(), VoiceError> {
+        if cancelled() {
+            return Ok(());
+        }
         let config = config_from_env()?;
         if !config.enabled {
             return Ok(());
@@ -272,8 +311,25 @@ impl KokoroTTS {
         let lang = self.lang.clone().unwrap_or(config.lang);
         let model = config.model_dir.join(gentle_core::voice::MODEL_FILE_NAME);
         let voices = config.model_dir.join(gentle_core::voice::VOICES_FILE_NAME);
-        let samples = synthesize(&sanitize_for_speech(text), &voice, &lang, &model, &voices)?;
+        let samples = match synthesize_cancellable(
+            &sanitize_for_speech(text),
+            &voice,
+            &lang,
+            &model,
+            &voices,
+            &cancelled,
+        ) {
+            Ok(samples) => samples,
+            Err(_) if cancelled() => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if cancelled() {
+            return Ok(());
+        }
         on_samples(&samples);
+        if cancelled() {
+            return Ok(());
+        }
 
         let temp = tempfile::Builder::new()
             .prefix("nova-kokoro-")
@@ -282,7 +338,10 @@ impl KokoroTTS {
         let wav = temp.path().join("reply.wav");
         std::fs::write(&wav, pcm_wav_bytes(&samples, SAMPLE_RATE)?)
             .map_err(|err| VoiceError::audio_write_failed(&err.to_string()))?;
-        player::play_wav(&wav, &player)?;
+        if cancelled() {
+            return Ok(());
+        }
+        player::play_wav_cancellable(&wav, &player, &cancelled)?;
         Ok(()) // tempdir cleanup deletes the WAV after playback
     }
 

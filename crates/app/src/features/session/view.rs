@@ -1491,11 +1491,35 @@ impl SessionView {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
+        self.speak_answer(ix);
         if cx.reduce_motion() {
             return;
         }
         self.live.answer_done.insert(ix, Instant::now());
         cx.notify();
+    }
+
+    /// Speak a finished session reply when this tab dictates to the agent
+    /// (S3). Pure rules in `gentle_core::voice::plan_reply_speech` decide
+    /// whether the item is speakable and whether recording/voice config
+    /// interrupts it; playback runs off the UI thread.
+    fn speak_answer(&mut self, ix: usize) {
+        if self.suppress_voice_speech {
+            return;
+        }
+        let Some(item) = self.transcript.items.get(ix) else {
+            return;
+        };
+        let plan = gentle_core::voice::plan_reply_speech(
+            self.voice_mode,
+            crate::features::voice::enabled(),
+            crate::features::voice::push_to_talk::is_recording(),
+            item,
+        );
+        let gentle_core::voice::SpeechPlan::Speak(text) = plan else {
+            return;
+        };
+        crate::features::voice::push_to_talk::speak_reply_async(&text);
     }
 
     /// Forget answers that finished fading; whether any still fades.

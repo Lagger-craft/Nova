@@ -7245,6 +7245,69 @@ fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
     assert!(kept(cx));
 }
 
+/// S3/F-A: the recording snapshots its target session identity and mode, and
+/// later delivery resolves that exact session even if the mode changes.
+#[gpui::test]
+fn voice_target_snapshot_tracks_session_identity_and_mode(cx: &mut TestAppContext) {
+    use gentle_core::voice::VoiceMode;
+
+    let (view, cx) = tab(cx);
+    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
+    let target = cx
+        .cx
+        .update(|cx| crate::features::session::snapshot_voice_target(Some(&view), cx));
+    assert_eq!(target.session, Some(view.entity_id().as_u64()));
+    assert_eq!(target.mode, VoiceMode::Dictate);
+
+    // A later mode change or tab switch does not mutate the recorded snapshot.
+    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
+    assert_eq!(target.mode, VoiceMode::Dictate);
+    let resolved = crate::features::session::voice_session_by_id(target.session.unwrap())
+        .expect("the recorded session is still alive");
+    assert_eq!(resolved.entity_id(), view.entity_id());
+    assert!(crate::features::session::voice_session_by_id(u64::MAX).is_none());
+}
+
+/// S3: voice mode is per-tab and starts in the existing parallel assistant so
+/// the default keyboard and voice flows stay unchanged.
+#[gpui::test]
+fn voice_mode_defaults_to_parallel_assistant_and_toggles(cx: &mut TestAppContext) {
+    use gentle_core::voice::VoiceMode;
+
+    let (view, cx) = tab(cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.voice_mode(), VoiceMode::Assistant)
+    });
+    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.voice_mode(), VoiceMode::Dictate)
+    });
+    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.voice_mode(), VoiceMode::Assistant)
+    });
+}
+
+/// S3: a dictated transcript is submitted through the normal submit path, so
+/// its built-ins and guards behave exactly like pressing Enter on typed text.
+#[gpui::test]
+fn dictation_submits_through_the_normal_submit_path(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.submit_dictation("  /model  ", window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tab.opened(), vec![Screen::Model]);
+    assert_eq!(composer_text(&tab.view, cx), "");
+
+    type_in_composer(&tab.view, cx, "keep me");
+    tab.view.update_in(cx, |view, window, cx| {
+        view.submit_dictation("   ", window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(composer_text(&tab.view, cx), "keep me");
+}
+
 /// A finished voice round lands as a user message and an assistant reply,
 /// shaped exactly as the round thread published them (item-6 injection glue).
 #[gpui::test]

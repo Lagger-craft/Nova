@@ -79,6 +79,23 @@ pub fn synthesize(config: &elevenlabs::Config, text: &str) -> Result<Vec<f32>, S
     synthesize_with(config, text, send)
 }
 
+/// As [`synthesize`], discarding the request/result if cancellation lands
+/// before or after the network call (no playback is ever started).
+pub fn synthesize_cancellable(
+    config: &elevenlabs::Config,
+    text: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<f32>, SpeechFailure> {
+    if cancelled() {
+        return Err(SpeechFailure::new(None, "cancelled"));
+    }
+    let samples = synthesize(config, text)?;
+    if cancelled() {
+        return Err(SpeechFailure::new(None, "cancelled"));
+    }
+    Ok(samples)
+}
+
 /// [`synthesize`] with the transport injected: one call, classified, no retry.
 pub fn synthesize_with(
     config: &elevenlabs::Config,
@@ -97,6 +114,14 @@ pub fn synthesize_with(
 /// does the same with its own 24 kHz samples; the format here is the 22.05 kHz
 /// one [`elevenlabs::SAMPLE_RATE`] declares, so no resampling is involved.
 pub fn play(samples: &[f32]) -> Result<(), VoiceError> {
+    play_cancellable(samples, || false)
+}
+
+/// As [`play`], stopping the player promptly when `cancelled` turns true.
+pub fn play_cancellable(samples: &[f32], cancelled: impl Fn() -> bool) -> Result<(), VoiceError> {
+    if cancelled() {
+        return Ok(());
+    }
     let player = player::resolve_player()?; // fail fast, before the WAV
     let temp = tempfile::Builder::new()
         .prefix("nova-elevenlabs-")
@@ -104,7 +129,11 @@ pub fn play(samples: &[f32]) -> Result<(), VoiceError> {
         .map_err(|err| VoiceError::audio_write_failed(&err.to_string()))?;
     let wav = temp.path().join("reply.wav");
     write_wav(&wav, samples)?;
-    player::play_wav(&wav, &player) // tempdir cleanup deletes the WAV
+    if cancelled() {
+        return Ok(());
+    }
+    player::play_wav_cancellable(&wav, &player, &cancelled)?; // tempdir cleans up
+    Ok(())
 }
 
 fn write_wav(path: &Path, samples: &[f32]) -> Result<(), VoiceError> {

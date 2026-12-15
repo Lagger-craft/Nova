@@ -795,6 +795,53 @@ impl ChangesView {
         }
     }
 
+    /// Commit and push asks first; a plain local commit does not.
+    fn confirm_commit_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if self.toplevel().is_none() {
+            return;
+        }
+        let summary = self.summary_text(cx);
+        if summary.is_empty() && !self.amend {
+            self.error = Some(language::text(cx, "files.changes.no_summary"));
+            cx.notify();
+            return;
+        }
+        let Some((branch, remote)) = self
+            .tree()
+            .map(|tree| (tree.branch.head.clone(), tree.branch.upstream.clone()))
+        else {
+            return;
+        };
+        let target = git::PublishTarget {
+            branch: branch.as_deref(),
+            remote: remote.as_deref(),
+            ..Default::default()
+        };
+        let confirm =
+            git::PublishOp::CommitPush.confirmation(target, &|key| language::text(cx, key));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let alert = alert
+                .title(confirm.title.clone())
+                .description(confirm.description.clone())
+                .ok_text(confirm.ok.clone())
+                .show_cancel(true);
+            let alert = if confirm.danger {
+                alert.ok_variant(ButtonVariant::Danger)
+            } else {
+                alert.ok_variant(ButtonVariant::Info)
+            };
+            alert.on_ok(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.commit(true, window, cx));
+                true
+            })
+        });
+    }
+
     fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
@@ -1641,7 +1688,7 @@ impl ChangesView {
                 PopupMenuItem::new(language::text(cx, "files.changes.commit_push"))
                     .icon(Icon::new(IconName::Upload))
                     .disabled(!button.enabled())
-                    .on_click(on(|this, window, cx| this.commit(true, window, cx))),
+                    .on_click(on(|this, window, cx| this.confirm_commit_push(window, cx))),
             )
             .separator()
             .item(
@@ -1919,6 +1966,32 @@ mod tests {
         write_group_by_folder,
     };
     use gentle_core::git::status::parse_status_v2;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, VisualTestContext, Window, WindowOptions};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn windowed(
+        cx: &mut gpui_kit::TestAppContext,
+        build: impl FnOnce(&mut Window, &mut gpui_kit::Context<ChangesView>) -> ChangesView + 'static,
+    ) -> (Entity<ChangesView>, VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let built = Rc::new(RefCell::new(None));
+        let slot = built.clone();
+        let (handle, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    let view = cx.new(|cx| build(window, cx));
+                    *slot.borrow_mut() = Some(view.clone());
+                    view
+                })
+            })
+            .unwrap();
+        let view = built.borrow_mut().take().unwrap();
+        let cx = VisualTestContext::from_window(handle, cx);
+        cx.run_until_parked();
+        (view, cx)
+    }
 
     /// The list's rows: each header with whether it is folded, each entry
     /// with its path.
@@ -2149,6 +2222,168 @@ mod tests {
             Some(("fix: handle detached HEAD".into(), String::new()))
         );
         assert_eq!(parse_commit_message("\n```\n```\n"), None);
+    }
+
+    #[gpui::test]
+    fn commit_and_push_asks_first_and_only_runs_when_confirmed(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-commit-push-confirm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let remote = dir.with_extension("remote.git");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&remote).unwrap();
+        let git =
+            |cwd: &std::path::Path, args: &[&str]| crate::features::git::run(cwd, args).unwrap();
+        let remote_arg = remote.to_string_lossy().into_owned();
+        git(&remote, &["init", "--bare", "-q"]);
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "first"]);
+        git(&dir, &["remote", "add", "origin", &remote_arg]);
+        git(&dir, &["push", "-q", "-u", "origin", "main"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        let before = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let dir_for_view = dir.clone();
+        let (view, mut cx) = windowed(cx, move |window, cx| {
+            ChangesView::new(dir_for_view, window, cx)
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                let repo = Repo::read(&dir, dir.clone());
+                view.apply(repo, cx);
+                view.summary
+                    .update(cx, |state, cx| state.set_value("feat: two", window, cx));
+            });
+        });
+
+        // Cancel: no dialog answer runs no git command.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_commit_push(window, cx));
+            assert!(window.has_active_dialog(cx), "commit and push asks first");
+            assert_eq!(
+                git(&dir, &["rev-parse", "HEAD"]).trim(),
+                before,
+                "nothing commits before the answer"
+            );
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx), "escape closes the dialog");
+            view.update(cx, |view, cx| {
+                assert!(view.busy.is_none());
+                assert!(view.error.is_none());
+                assert_eq!(view.summary_text(cx), "feat: two");
+            });
+            assert_eq!(
+                git(&dir, &["rev-parse", "HEAD"]).trim(),
+                before,
+                "cancel must run no git command"
+            );
+        });
+
+        // Enter confirms: the commit is made and pushed.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_commit_push(window, cx));
+            assert!(window.has_active_dialog(cx));
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.error.is_none(), "unexpected error: {:?}", view.error);
+            });
+        });
+        let after = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let pushed = git(&dir, &["rev-parse", "origin/main"]).trim().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&remote);
+        assert_ne!(after, before, "confirming commits");
+        assert_eq!(pushed, after, "confirming pushes");
+    }
+
+    /// A local commit is not a publish action: it still runs with no dialog.
+    #[gpui::test]
+    fn a_plain_commit_still_runs_without_a_dialog(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        if pi_rpc::command("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-plain-commit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git =
+            |cwd: &std::path::Path, args: &[&str]| crate::features::git::run(cwd, args).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        let before = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let dir_for_view = dir.clone();
+        let (view, mut cx) = windowed(cx, move |window, cx| {
+            ChangesView::new(dir_for_view, window, cx)
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.visible = false;
+                view.apply(Repo::read(&dir, dir.clone()), cx);
+                view.summary
+                    .update(cx, |state, cx| state.set_value("feat: two", window, cx));
+                view.primary(window, cx);
+                assert!(!window.has_active_dialog(cx), "a local commit asks nothing");
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.error.is_none(), "unexpected error: {:?}", view.error);
+            });
+        });
+        let after = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(after, before, "the plain commit ran");
     }
 
     #[gpui::test]

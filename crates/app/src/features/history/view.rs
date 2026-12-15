@@ -507,7 +507,7 @@ impl HistoryView {
             ),
         )
         .disabled(busy || history.upstream.is_none())
-        .on_click(cx.listener(|this, _, _, cx| this.pull(cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.confirm_pull(window, cx)));
         let pull_modes = {
             let weak = weak.clone();
             let chosen = self.pull_mode;
@@ -557,7 +557,7 @@ impl HistoryView {
             },
         )
         .disabled(busy || !has_remote)
-        .on_click(cx.listener(|this, _, _, cx| this.push(cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.confirm_push(window, cx)));
         let head_label = current.clone().unwrap_or_else(|| "HEAD".into());
         let new_branch = {
             let label = head_label.clone();

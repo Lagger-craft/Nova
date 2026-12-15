@@ -13,6 +13,7 @@ use std::process::Stdio;
 mod changes;
 mod log;
 pub mod ops;
+mod publish;
 mod refs;
 mod snapshot;
 
@@ -26,6 +27,7 @@ pub use gentle_core::git::status::{
     ChangeGroup, EntryKind, GitSnapshot, StatusEntry, WorkTree, change_groups,
 };
 pub use log::{History, Scope, earlier, history, history_mode};
+pub use publish::{PublishOp, PublishTarget};
 pub use refs::{
     StashAction, add_worktree, checkout_remote, folder_contents, other_worktree_at, refs_snapshot,
     remove_worktree, stash, unlock_worktree,

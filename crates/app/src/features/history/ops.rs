@@ -126,6 +126,29 @@ impl HistoryView {
         cx.notify();
     }
 
+    /// Pull asks first; a dirty work tree uses the danger variant.
+    pub(super) fn confirm_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some((branch, remote, dirty)) = self.read().map(|h| {
+            (
+                h.current.clone(),
+                h.upstream.as_ref().map(|(upstream, ..)| upstream.clone()),
+                h.dirty,
+            )
+        }) else {
+            return;
+        };
+        let target = git::PublishTarget {
+            branch: branch.as_deref(),
+            remote: remote.as_deref(),
+            dirty,
+            pull_mode: self.pull_mode,
+        };
+        self.confirm_publish(git::PublishOp::Pull, target, Self::pull, window, cx);
+    }
+
     pub(super) fn push(&mut self, cx: &mut Context<Self>) {
         self.run_op(
             "history.op.pushing",
@@ -133,6 +156,61 @@ impl HistoryView {
             git::push,
             cx,
         );
+    }
+
+    /// Push asks first; it names the branch and the upstream (or remote).
+    pub(super) fn confirm_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(branch) = self.read().map(|h| h.current.clone()) else {
+            return;
+        };
+        let remote = self
+            .read()
+            .and_then(|h| h.upstream.as_ref().map(|(upstream, ..)| upstream.clone()))
+            .or_else(|| self.default_remote());
+        let target = git::PublishTarget {
+            branch: branch.as_deref(),
+            remote: remote.as_deref(),
+            ..Default::default()
+        };
+        self.confirm_publish(git::PublishOp::Push, target, Self::push, window, cx);
+    }
+
+    /// The publish dialog: the same alert as the destructive ones, with Danger
+    /// only where the action is irreversible.
+    fn confirm_publish(
+        &mut self,
+        op: git::PublishOp,
+        target: git::PublishTarget<'_>,
+        run: fn(&mut Self, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !op.requires_confirmation() {
+            run(self, cx);
+            return;
+        }
+        let confirm = op.confirmation(target, &|key| language::text(cx, key));
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let alert = alert
+                .title(confirm.title.clone())
+                .description(confirm.description.clone())
+                .ok_text(confirm.ok.clone())
+                .show_cancel(true);
+            let alert = if confirm.danger {
+                alert.ok_variant(ButtonVariant::Danger)
+            } else {
+                alert.ok_variant(ButtonVariant::Info)
+            };
+            alert.on_ok(move |_, _, cx| {
+                let _ = this.update(cx, run);
+                true
+            })
+        });
     }
 
     pub(super) fn switch(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -580,4 +658,164 @@ impl HistoryView {
 
 fn short(hash: &str) -> &str {
     hash.get(..7).unwrap_or(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HistoryView, Outcome};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, VisualTestContext, Window, WindowOptions};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn windowed(
+        cx: &mut gpui_kit::TestAppContext,
+        build: impl FnOnce(&mut Window, &mut gpui_kit::Context<HistoryView>) -> HistoryView + 'static,
+    ) -> (Entity<HistoryView>, VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let built = Rc::new(RefCell::new(None));
+        let slot = built.clone();
+        let (handle, _) = cx
+            .update(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    let view = cx.new(|cx| build(window, cx));
+                    *slot.borrow_mut() = Some(view.clone());
+                    view
+                })
+            })
+            .unwrap();
+        let view = built.borrow_mut().take().unwrap();
+        let cx = VisualTestContext::from_window(handle, cx);
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn scratch(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gentle-history-confirm-{test}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn snapshot() -> crate::features::git::History {
+        crate::features::git::History {
+            commits: Vec::new(),
+            total: 0,
+            scope: crate::features::git::Scope::Head,
+            current: Some("main".into()),
+            branches: Default::default(),
+            dirty: false,
+            upstream: Some(("origin/main".into(), 1, 0)),
+            remotes: vec!["origin".into()],
+            in_progress: None,
+            github: None,
+        }
+    }
+
+    fn paint(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+    }
+
+    /// Push and pull ask before running; Escape runs nothing and Enter
+    /// actually invokes the git command (which fails in this empty folder).
+    #[gpui::test]
+    fn publishing_asks_first_and_only_runs_when_confirmed(cx: &mut gpui_kit::TestAppContext) {
+        let root = scratch("publish");
+        let root_for_view = root.clone();
+        let (view, mut cx) = windowed(cx, move |window, cx| {
+            HistoryView::new(root_for_view, window, cx)
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.history = Some(Some(snapshot()));
+                view.busy = None;
+                view.outcome = None;
+            });
+        });
+
+        // Push: cancel runs nothing.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_push(window, cx));
+            assert!(window.has_active_dialog(cx), "push asks first");
+            assert!(view.read_with(cx, |view, _| view.busy.is_none()));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx), "escape closes the dialog");
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.outcome.is_none(), "cancel must run no git command");
+            });
+        });
+
+        // Pull: cancel runs nothing either.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_pull(window, cx));
+            assert!(window.has_active_dialog(cx), "pull asks first");
+            assert!(view.read_with(cx, |view, _| view.busy.is_none()));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(view.outcome.is_none(), "cancel must run no git command");
+            });
+        });
+
+        // Push: Enter confirms and runs the command.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_push(window, cx));
+            assert!(window.has_active_dialog(cx));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(
+                    matches!(view.outcome, Some(Outcome::Failed(_))),
+                    "confirming must run git"
+                );
+                view.outcome = None;
+                // The reload after the push read the empty folder again.
+                view.history = Some(Some(snapshot()));
+            });
+        });
+
+        // Pull: Enter confirms and runs the command.
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.confirm_pull(window, cx));
+            assert!(window.has_active_dialog(cx));
+        });
+        paint(&mut cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                assert!(view.busy.is_none());
+                assert!(
+                    matches!(view.outcome, Some(Outcome::Failed(_))),
+                    "confirming must run git"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

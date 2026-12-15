@@ -45,6 +45,7 @@ pub mod llm;
 pub mod locale;
 pub mod login_options;
 pub mod markdown;
+pub mod mcp;
 pub mod music;
 pub mod notifications;
 pub mod panel_borders;

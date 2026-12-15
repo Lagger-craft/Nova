@@ -31,6 +31,7 @@ mod language;
 mod layout;
 mod loading;
 mod maestro;
+mod mcp;
 mod miniatures;
 mod models;
 mod music;
@@ -128,6 +129,8 @@ pub struct SettingsView {
     _setup: Subscription,
     /// UI testing (Maestro): what was found, the job running and its log.
     maestro: maestro::Maestro,
+    /// MCP servers: the add form, the job running and its log.
+    mcp: mcp::Mcp,
     /// Music (gentle-stream): what was found, the job running and its log.
     music: music::Music,
     /// Gentle Tower: whether its web app is there, building it.
@@ -318,6 +321,7 @@ impl SettingsView {
             setup,
             _setup: setup_sub,
             maestro: maestro::Maestro::default(),
+            mcp: mcp::Mcp::new(window, cx),
             music: music::Music::default(),
             tower: tower::Tower::default(),
             devices: devices::Devices::default(),
@@ -378,6 +382,7 @@ impl SettingsView {
         self.fonts.refresh_placeholder(window, cx);
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
+        self.mcp.refresh_placeholders(window, cx);
         cx.notify();
     }
 

@@ -6,31 +6,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 
-use super::super::{
-    SettingsView,
-    layout::{Tone, note, row, section},
-    navigation::SettingsPage,
-    snapshot::Snapshot,
-};
+use super::super::{SettingsView, navigation::SettingsPage, snapshot::Snapshot};
 use crate::shared::language;
 
-pub(super) fn mcp(snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
-    section(
-        IconName::Bot,
-        language::text(cx, "settings.integrations.mcp.section"),
-    )
-    .child(row(
-        language::text(cx, "settings.integrations.mcp.configured"),
-        if snapshot.mcp_servers.is_empty() {
-            "—".into()
-        } else {
-            snapshot.mcp_servers.join(", ")
-        },
-    ))
-    .child(div().pt_2().child(note(
-        Tone::Info,
-        language::text(cx, "settings.integrations.mcp.note"),
-    )))
+pub(super) fn mcp(view: &SettingsView, snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
+    view.mcp_section(snapshot, cx)
 }
 
 pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {

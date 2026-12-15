@@ -3,9 +3,9 @@
 //! [`round`] adds the shared, compacted session history, the configured
 //! system prompt with the current date and time, and the tools the model may
 //! call (`get_weather`, `web_search`, `play_music`, `play_playlist`,
-//! `music_stop`, `music_next`, `music_volume`); their effects happen here, in
-//! a bounded loop, and the pure parsing and the texts live in
-//! `gentle_core::assistant`.
+//! `music_stop`, `music_next`, `music_volume`, `open_app`, `open_url`); their
+//! effects happen here, in a bounded loop, and the pure parsing and the texts
+//! live in `gentle_core::assistant`.
 
 use std::fmt;
 use std::io::Read as _;
@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gentle_core::assistant::{self, duckduckgo, music, open_meteo};
+use gentle_core::assistant::{self, duckduckgo, launcher, music, open_meteo};
 use gentle_core::llm::{
     ApiStyle, Config, LlmError, Message, ProviderConfig, Request, SseParser, StreamEvent, ToolCall,
     build_request,
@@ -176,6 +176,9 @@ pub fn round(
 
 /// [`round`] with the tool executor injected, so the loop that drives tool
 /// calls is testable without a network or a live model.
+/// A configured `fallback_provider` distinct from the default gets exactly
+/// one retry when the default attempt fails; its error is the one surfaced
+/// when both attempts fail.
 pub fn round_with<F>(
     session_text: &str,
     transcript: &str,
@@ -186,17 +189,42 @@ where
     F: Fn(&str, &Value) -> String,
 {
     let config = Config::load(config_path).map_err(TurnError::Config)?;
-    let provider = config.provider(None).map_err(TurnError::Config)?;
-    let key = config.resolve_key(provider).map_err(TurnError::Config)?;
     let mut messages = context_messages(session_text);
     messages.push(Message::User(transcript.to_owned()));
     let system = assistant::system_prompt_with_clock(config.system_prompt(), &clock_note_now());
+    let fallback = config
+        .fallback_provider
+        .as_deref()
+        .filter(|name| *name != config.default_provider);
+    match run_provider(&config, None, messages.clone(), &system, execute) {
+        Ok(reply) => Ok(reply),
+        Err(error) => match fallback {
+            Some(name) => run_provider(&config, Some(name), messages, &system, execute),
+            None => Err(error),
+        },
+    }
+}
+
+/// One attempt against the named provider (the default when `name` is
+/// `None`), with its own credentials, model and wire dialect.
+fn run_provider<F>(
+    config: &Config,
+    name: Option<&str>,
+    messages: Vec<Message>,
+    system: &str,
+    execute: &F,
+) -> Result<String, TurnError>
+where
+    F: Fn(&str, &Value) -> String,
+{
+    let provider = config.provider(name).map_err(TurnError::Config)?;
+    let key = config.resolve_key(provider).map_err(TurnError::Config)?;
     talk(
         provider,
         key.as_deref(),
         messages,
         &provider.default_model,
-        &system,
+        system,
         execute,
     )
 }
@@ -829,15 +857,221 @@ fn exchange(
     ))
 }
 
+/// The two effects the launcher tools need, injected so the dispatch is
+/// testable without a real desktop or browser: start one program with its
+/// argv, and the application directories scanned for `.desktop` files.
+type Launch = Rc<dyn Fn(&Path, &[String]) -> std::io::Result<()>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    Linux,
+    MacOs,
+    Other,
+}
+
+fn current_platform() -> Platform {
+    if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else if cfg!(unix) {
+        Platform::Linux
+    } else {
+        Platform::Other
+    }
+}
+
+struct Launcher {
+    platform: Platform,
+    dirs: Vec<PathBuf>,
+    launch: Launch,
+}
+
+impl Launcher {
+    fn from_env() -> Self {
+        Self {
+            platform: current_platform(),
+            dirs: application_dirs(),
+            launch: Rc::new(spawn_detached_launch),
+        }
+    }
+
+    fn open_app(&self, arguments: &Value) -> String {
+        if self.platform == Platform::Other {
+            return launcher::unsupported_platform();
+        }
+        let Some(query) = launcher::app_query(arguments) else {
+            return launcher::missing_app();
+        };
+        if self.platform == Platform::MacOs {
+            // macOS has no XDG desktop files: `open -a` resolves the name in
+            // the system's application folders itself.
+            return self.launch_with(
+                Path::new("open"),
+                &["-a".to_owned(), query.clone()],
+                &launcher::app_opened(&query),
+            );
+        }
+        let apps = scan_apps(&self.dirs);
+        let candidates: Vec<launcher::AppCandidate<'_>> = apps
+            .iter()
+            .map(|app| (app.desktop_id.as_str(), app.display_name.as_str()))
+            .collect();
+        match launcher::match_app(&candidates, &query) {
+            launcher::AppMatch::None => launcher::app_not_found(&query),
+            launcher::AppMatch::Ambiguous(matches) => {
+                let names: Vec<&str> = matches.iter().map(|(_, name)| *name).collect();
+                launcher::app_ambiguous(&query, &names)
+            }
+            launcher::AppMatch::Found((desktop_id, name)) => {
+                let Some(app) = apps
+                    .iter()
+                    .find(|app| app.desktop_id.as_str() == desktop_id)
+                else {
+                    return launcher::app_not_found(&query);
+                };
+                self.launch_with(
+                    Path::new("gio"),
+                    &["launch".to_owned(), app.path.to_string_lossy().into_owned()],
+                    &launcher::app_opened(name),
+                )
+            }
+        }
+    }
+
+    fn open_url(&self, arguments: &Value) -> String {
+        if self.platform == Platform::Other {
+            return launcher::unsupported_platform();
+        }
+        let Some(url) = launcher::url_argument(arguments) else {
+            return launcher::missing_url();
+        };
+        if !launcher::allowed_url(&url) {
+            return launcher::url_rejected();
+        }
+        // The system's default browser without a GPUI context: the app's own
+        // `platform::browsers::open` needs a catalogued browser located on
+        // disk and `cx.open_url` needs the window, so the desktop launcher
+        // does it: `xdg-open` honors the default browser on Linux and `open`
+        // does on macOS. The URL is one argv element; no shell reads it.
+        let program = match self.platform {
+            Platform::Linux => Path::new("xdg-open"),
+            Platform::MacOs => Path::new("open"),
+            Platform::Other => return launcher::unsupported_platform(),
+        };
+        self.launch_with(
+            program,
+            std::slice::from_ref(&url),
+            &launcher::url_opened(&url),
+        )
+    }
+
+    fn launch_with(&self, program: &Path, args: &[String], success: &str) -> String {
+        match (self.launch)(program, args) {
+            Ok(()) => success.to_owned(),
+            Err(error) => launcher::spawn_failed(&error.to_string()),
+        }
+    }
+}
+
+/// The standard places desktop entries install, most preferred first: the
+/// user's own apps before the system ones, then Flatpak's.
+fn application_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local/share")));
+    if let Some(data_home) = data_home {
+        dirs.push(data_home.join("applications"));
+    }
+    dirs.push(PathBuf::from("/usr/share/applications"));
+    dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
+    }
+    dirs
+}
+
+/// One desktop application found on disk.
+struct DesktopApp {
+    desktop_id: String,
+    display_name: String,
+    path: PathBuf,
+}
+
+/// Read every top-level `*.desktop` entry in `dirs`, in directory order. A
+/// desktop id seen in a more preferred directory masks the same id later
+/// (including a Hidden one); unreadable files and no-display entries are
+/// skipped, and nested directories are never scanned.
+fn scan_apps(dirs: &[PathBuf]) -> Vec<DesktopApp> {
+    let mut apps: Vec<DesktopApp> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(desktop_id) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if seen.contains(&desktop_id) {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(entry) = launcher::desktop_entry(&content) else {
+                continue;
+            };
+            seen.push(desktop_id.clone());
+            if !entry.displays() {
+                continue;
+            }
+            apps.push(DesktopApp {
+                desktop_id,
+                display_name: entry.name,
+                path,
+            });
+        }
+    }
+    apps
+}
+
+/// Start one detached launcher program with its argv: no terminal, no
+/// output, never a shell. The child is reaped on a thread whenever it exits,
+/// so a long-lived browser does not linger as a zombie.
+fn spawn_detached_launch(program: &Path, args: &[String]) -> std::io::Result<()> {
+    use std::process::Stdio;
+
+    let mut child = pi_rpc::command(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// The tools a voice round can run, with the state they need between calls:
 /// the configured city and the place it geocoded to, kept for the whole turn,
-/// and the one shared music player.
+/// the one shared music player, and the desktop launcher.
 struct AssistantTools {
     city: Option<String>,
     /// The geocoded place, once the city resolved: one geocoding call per
     /// round instead of one per question.
     place: Mutex<Option<open_meteo::Place>>,
     music: Music,
+    launcher: Launcher,
 }
 
 impl AssistantTools {
@@ -850,6 +1084,7 @@ impl AssistantTools {
             city,
             place: Mutex::new(None),
             music: Music::from_env(),
+            launcher: Launcher::from_env(),
         }
     }
 
@@ -864,6 +1099,8 @@ impl AssistantTools {
             music::TOOL_MUSIC_STOP => self.music.stop(),
             music::TOOL_MUSIC_NEXT => self.music.next(),
             music::TOOL_MUSIC_VOLUME => self.music.volume(arguments),
+            launcher::TOOL_OPEN_APP => self.launcher.open_app(arguments),
+            launcher::TOOL_OPEN_URL => self.launcher.open_url(arguments),
             other => assistant::unknown_tool(other),
         }
     }
@@ -1329,6 +1566,85 @@ mod tests {
         path
     }
 
+    fn config_with_fallback(
+        dir: &std::path::Path,
+        primary_url: &str,
+        fallback_url: &str,
+        fallback_provider: Option<&str>,
+    ) -> std::path::PathBuf {
+        let fallback = fallback_provider
+            .map(|name| format!("fallback_provider = \"{name}\"\n"))
+            .unwrap_or_default();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "default_provider = \"local\"\n{fallback}system_prompt = \"SYS\"\n\n[providers.local]\nbase_url = \"{primary_url}\"\napi_style = \"chat\"\napi_key_env = \"\"\ndefault_model = \"primary-model\"\n\n[providers.backup]\nbase_url = \"{fallback_url}\"\napi_style = \"anthropic\"\napi_key_env = \"\"\ndefault_model = \"backup-model\"\n\n[providers.backup.headers]\n\"X-Backup\" = \"yes\"\n"
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    fn anthropic_text_answer(text: &str) -> Vec<u8> {
+        let body = format!(
+            "{}{}{}",
+            sse(serde_json::json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            })),
+            sse(serde_json::json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+            })),
+            sse(serde_json::json!({"type": "message_stop"})),
+        );
+        response("200 OK", &body)
+    }
+
+    /// Serve one answer per connection for `observe`, counting connections so
+    /// a test can prove no retry happened after the first response.
+    fn serve_over_and_count(
+        answer: Vec<u8>,
+        observe: Duration,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        JoinHandle<Vec<String>>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (listener, url) = listener();
+        let count = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let deadline = Instant::now() + observe;
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        requests.push(read_request(&mut stream));
+                        stream.write_all(&answer).unwrap();
+                        seen.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            }
+            requests
+        });
+        (url, count, server)
+    }
+
     #[test]
     fn context_messages_map_compacted_session_history_and_drop_tool_noise() {
         use gentle_core::llm::Message;
@@ -1426,6 +1742,8 @@ mod tests {
                 "music_stop",
                 "music_next",
                 "music_volume",
+                "open_app",
+                "open_url",
             ]
         );
         let messages = json["messages"].as_array().unwrap();
@@ -1443,6 +1761,117 @@ mod tests {
         assert_eq!(messages[1]["content"], "before");
         assert_eq!(messages[2]["content"], "now");
         assert_eq!(json["model"], "test-model");
+    }
+
+    #[test]
+    fn a_failed_round_retries_once_on_the_fallback_provider() {
+        for (label, primary_failure) in [
+            (
+                "http 429",
+                response(
+                    "429 Too Many Requests",
+                    "{\"error\":{\"type\":\"FreeUsageLimitError\",\"message\":\"quota exhausted\"}}",
+                ),
+            ),
+            (
+                "truncated stream",
+                response(
+                    "200 OK",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                ),
+            ),
+        ] {
+            let (primary_url, primary_server) = serve(primary_failure);
+            let (fallback_url, fallback_server) =
+                serve(anthropic_text_answer("Respuesta de respaldo"));
+            let dir = tempfile::tempdir().unwrap();
+            let path =
+                config_with_fallback(dir.path(), &primary_url, &fallback_url, Some("backup"));
+
+            let reply = round_with("", "hola", &path, &|_: &str, _: &Value| {
+                panic!("no tool call expected")
+            })
+            .unwrap_or_else(|error| panic!("{label}: expected fallback reply, got {error}"));
+            assert_eq!(reply, "Respuesta de respaldo", "{label}");
+
+            let primary = String::from_utf8(primary_server.join().unwrap()).unwrap();
+            assert!(
+                primary.starts_with("POST /v1/llm/chat/completions HTTP/1.1"),
+                "{label}: {primary}"
+            );
+            assert_eq!(body_of(&primary)["model"], "primary-model", "{label}");
+
+            let fallback = String::from_utf8(fallback_server.join().unwrap()).unwrap();
+            assert!(
+                fallback.starts_with("POST /v1/llm/messages HTTP/1.1"),
+                "{label}: {fallback}"
+            );
+            assert!(
+                fallback.to_ascii_lowercase().contains("x-backup: yes"),
+                "{label}: {fallback}"
+            );
+            assert_eq!(body_of(&fallback)["model"], "backup-model", "{label}");
+        }
+    }
+
+    #[test]
+    fn when_both_providers_fail_the_fallback_error_is_surfaced() {
+        let (primary_url, primary_server) = serve(response(
+            "429 Too Many Requests",
+            "{\"error\":{\"type\":\"FreeUsageLimitError\",\"message\":\"primary quota\"}}",
+        ));
+        let (fallback_url, fallback_server) = serve(response(
+            "503 Service Unavailable",
+            "fallback provider overloaded",
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_with_fallback(dir.path(), &primary_url, &fallback_url, Some("backup"));
+
+        let error = round_with("", "hola", &path, &|_: &str, _: &Value| {
+            panic!("no tool call expected")
+        })
+        .unwrap_err();
+        match &error {
+            TurnError::Http { status, snippet } => {
+                assert_eq!(*status, 503, "{error}");
+                assert!(snippet.contains("fallback provider overloaded"), "{error}");
+            }
+            other => panic!("expected the fallback HTTP error, got {other:?}"),
+        }
+        primary_server.join().unwrap();
+        let fallback = String::from_utf8(fallback_server.join().unwrap()).unwrap();
+        assert!(
+            fallback.starts_with("POST /v1/llm/messages HTTP/1.1"),
+            "{fallback}"
+        );
+    }
+
+    #[test]
+    fn without_a_distinct_fallback_provider_a_primary_failure_makes_exactly_one_attempt() {
+        for fallback_provider in [None, Some("local")] {
+            let (url, count, server) = serve_over_and_count(
+                response("429 Too Many Requests", "primary quota"),
+                Duration::from_millis(500),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = config_with_fallback(dir.path(), &url, &url, fallback_provider);
+
+            let error = round_with("", "hola", &path, &|_: &str, _: &Value| {
+                panic!("no tool call expected")
+            })
+            .unwrap_err();
+            assert!(
+                matches!(error, TurnError::Http { status: 429, .. }),
+                "{fallback_provider:?}: {error:?}"
+            );
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1, "{fallback_provider:?}: {requests:?}");
+            assert_eq!(
+                count.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{fallback_provider:?}: exactly one primary attempt"
+            );
+        }
     }
 
     #[test]
@@ -1639,12 +2068,64 @@ mod tests {
             .collect()
     }
 
+    fn no_launcher() -> Launcher {
+        Launcher {
+            platform: Platform::Linux,
+            dirs: Vec::new(),
+            launch: Rc::new(|_: &Path, _: &[String]| panic!("unexpected launch")),
+        }
+    }
+
     fn tools_with(music: Music) -> AssistantTools {
         AssistantTools {
             city: None,
             place: Mutex::new(None),
             music,
+            launcher: no_launcher(),
         }
+    }
+
+    /// What a fake launcher was asked, in order.
+    type LaunchLog = Rc<RefCell<Vec<(PathBuf, Vec<String>)>>>;
+
+    /// A launcher over `dirs` whose spawns are recorded instead of run.
+    fn launcher_with(
+        platform: Platform,
+        dirs: Vec<PathBuf>,
+        failure: Option<&'static str>,
+    ) -> (Launcher, LaunchLog) {
+        let log: LaunchLog = Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        let launch: Launch = Rc::new(move |program: &Path, args: &[String]| {
+            seen.borrow_mut()
+                .push((program.to_path_buf(), args.to_vec()));
+            match failure {
+                Some(detail) => Err(std::io::Error::other(detail)),
+                None => Ok(()),
+            }
+        });
+        (
+            Launcher {
+                platform,
+                dirs,
+                launch,
+            },
+            log,
+        )
+    }
+
+    fn tools_with_launcher(launcher: Launcher) -> AssistantTools {
+        let (music, _, _) = music_with(None, false, false, Vec::new());
+        AssistantTools {
+            city: None,
+            place: Mutex::new(None),
+            music,
+            launcher,
+        }
+    }
+
+    fn write_desktop(dir: &Path, id: &str, content: &str) {
+        std::fs::write(dir.join(format!("{id}.desktop")), content).unwrap();
     }
 
     #[test]
@@ -2502,6 +2983,247 @@ mod tests {
             assert!(Instant::now() < deadline, "mpv did not exit after stop");
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    // ---- launcher (S3/S4): the dispatch, with the spawn injected --------
+
+    #[test]
+    fn open_app_launches_the_matched_entry_with_gio_and_skips_hidden_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        write_desktop(
+            dir.path(),
+            "firefox",
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n\n[Desktop Action new-window]\nName=Nueva ventana\nExec=firefox --new-window\n",
+        );
+        write_desktop(
+            dir.path(),
+            "oculta",
+            "[Desktop Entry]\nType=Application\nName=Oculta\nExec=oculta\nNoDisplay=true\n",
+        );
+        write_desktop(
+            dir.path(),
+            "musica",
+            "[Desktop Entry]\nType=Application\nName=Música\nExec=musica\n",
+        );
+        // Nested directories are not top-level entries.
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        write_desktop(
+            &dir.path().join("sub"),
+            "anidada",
+            "[Desktop Entry]\nName=Anidada\nExec=anidada\n",
+        );
+        let (launcher, log) = launcher_with(Platform::Linux, vec![dir.path().to_path_buf()], None);
+        let tools = tools_with_launcher(launcher);
+
+        let answer = tools.run(
+            launcher::TOOL_OPEN_APP,
+            &serde_json::json!({ "app": "firefox" }),
+        );
+        assert_eq!(answer, launcher::app_opened("Firefox"));
+        assert_eq!(
+            *log.borrow(),
+            vec![(
+                PathBuf::from("gio"),
+                vec![
+                    "launch".to_owned(),
+                    dir.path()
+                        .join("firefox.desktop")
+                        .to_string_lossy()
+                        .into_owned(),
+                ],
+            )]
+        );
+
+        // Accents and case do not matter, and the display name is reported.
+        let answer = tools.run(
+            launcher::TOOL_OPEN_APP,
+            &serde_json::json!({ "app": "MUSICA" }),
+        );
+        assert_eq!(answer, launcher::app_opened("Música"));
+        assert_eq!(log.borrow().len(), 2);
+    }
+
+    #[test]
+    fn open_app_handles_no_match_ambiguity_and_missing_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        write_desktop(
+            dir.path(),
+            "editor-a",
+            "[Desktop Entry]\nName=Editor Norte\nExec=editor-a\n",
+        );
+        write_desktop(
+            dir.path(),
+            "editor-b",
+            "[Desktop Entry]\nName=Editor Sur\nExec=editor-b\n",
+        );
+        // A hidden entry is skipped, so it never creates a match or a tie.
+        write_desktop(
+            dir.path(),
+            "firefox",
+            "[Desktop Entry]\nName=Firefox\nExec=firefox\nNoDisplay=true\n",
+        );
+        let (launcher, log) = launcher_with(Platform::Linux, vec![dir.path().to_path_buf()], None);
+        let tools = tools_with_launcher(launcher);
+
+        assert_eq!(
+            tools.run(
+                launcher::TOOL_OPEN_APP,
+                &serde_json::json!({ "app": "firefox" })
+            ),
+            launcher::app_not_found("firefox")
+        );
+        assert_eq!(
+            tools.run(
+                launcher::TOOL_OPEN_APP,
+                &serde_json::json!({ "app": "editor" })
+            ),
+            launcher::app_ambiguous("editor", &["Editor Norte", "Editor Sur"])
+        );
+        assert_eq!(
+            tools.run(launcher::TOOL_OPEN_APP, &serde_json::json!({})),
+            launcher::missing_app()
+        );
+        assert_eq!(
+            tools.run(launcher::TOOL_OPEN_APP, &serde_json::json!({ "app": "  " })),
+            launcher::missing_app()
+        );
+        assert!(log.borrow().is_empty(), "nothing is launched");
+    }
+
+    #[test]
+    fn open_app_on_macos_uses_open_with_the_display_name() {
+        let (launcher, log) = launcher_with(Platform::MacOs, Vec::new(), None);
+        let tools = tools_with_launcher(launcher);
+        let answer = tools.run(
+            launcher::TOOL_OPEN_APP,
+            &serde_json::json!({ "app": "Firefox" }),
+        );
+        assert_eq!(answer, launcher::app_opened("Firefox"));
+        assert_eq!(
+            *log.borrow(),
+            vec![(
+                PathBuf::from("open"),
+                vec!["-a".to_owned(), "Firefox".to_owned()],
+            )]
+        );
+    }
+
+    #[test]
+    fn open_app_spawn_failure_is_a_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        write_desktop(
+            dir.path(),
+            "firefox",
+            "[Desktop Entry]\nName=Firefox\nExec=firefox\n",
+        );
+        let (launcher, log) = launcher_with(
+            Platform::Linux,
+            vec![dir.path().to_path_buf()],
+            Some("permission denied"),
+        );
+        let tools = tools_with_launcher(launcher);
+        let answer = tools.run(
+            launcher::TOOL_OPEN_APP,
+            &serde_json::json!({ "app": "firefox" }),
+        );
+        assert_eq!(answer, launcher::spawn_failed("permission denied"));
+        assert_eq!(log.borrow().len(), 1);
+    }
+
+    #[test]
+    fn open_url_opens_http_and_https_in_the_default_browser() {
+        for url in ["http://example.com", "https://example.com/a?b=c#d"] {
+            let (launcher, log) = launcher_with(Platform::Linux, Vec::new(), None);
+            let tools = tools_with_launcher(launcher);
+            let answer = tools.run(launcher::TOOL_OPEN_URL, &serde_json::json!({ "url": url }));
+            assert_eq!(answer, launcher::url_opened(url));
+            assert_eq!(
+                *log.borrow(),
+                vec![(PathBuf::from("xdg-open"), vec![url.to_owned()])],
+                "{url}"
+            );
+        }
+
+        let (launcher, log) = launcher_with(Platform::MacOs, Vec::new(), None);
+        let tools = tools_with_launcher(launcher);
+        let url = "https://example.com";
+        assert_eq!(
+            tools.run(launcher::TOOL_OPEN_URL, &serde_json::json!({ "url": url })),
+            launcher::url_opened(url)
+        );
+        assert_eq!(
+            *log.borrow(),
+            vec![(PathBuf::from("open"), vec![url.to_owned()])]
+        );
+    }
+
+    #[test]
+    fn open_url_rejects_other_schemes_missing_arguments_and_spawn_failures() {
+        let (launcher, log) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_launcher(launcher);
+        for rejected in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "ftp://example.com",
+            "steam://run/123",
+            "https://example.com/a b",
+            "--flag",
+        ] {
+            assert_eq!(
+                tools.run(
+                    launcher::TOOL_OPEN_URL,
+                    &serde_json::json!({ "url": rejected })
+                ),
+                launcher::url_rejected(),
+                "{rejected}"
+            );
+        }
+        assert_eq!(
+            tools.run(launcher::TOOL_OPEN_URL, &serde_json::json!({})),
+            launcher::missing_url()
+        );
+        assert_eq!(
+            tools.run(launcher::TOOL_OPEN_URL, &serde_json::json!({ "url": "  " })),
+            launcher::missing_url()
+        );
+        assert!(log.borrow().is_empty(), "nothing is launched");
+
+        let (launcher, log) = launcher_with(
+            Platform::Linux,
+            Vec::new(),
+            Some("no such file or directory"),
+        );
+        let tools = tools_with_launcher(launcher);
+        assert_eq!(
+            tools.run(
+                launcher::TOOL_OPEN_URL,
+                &serde_json::json!({ "url": "https://example.com" })
+            ),
+            launcher::spawn_failed("no such file or directory")
+        );
+        assert_eq!(log.borrow().len(), 1);
+    }
+
+    #[test]
+    fn launcher_tools_on_an_unsupported_platform_say_so_without_launching() {
+        let (launcher, log) = launcher_with(Platform::Other, Vec::new(), None);
+        let tools = tools_with_launcher(launcher);
+        assert_eq!(
+            tools.run(
+                launcher::TOOL_OPEN_APP,
+                &serde_json::json!({ "app": "firefox" })
+            ),
+            launcher::unsupported_platform()
+        );
+        assert_eq!(
+            tools.run(
+                launcher::TOOL_OPEN_URL,
+                &serde_json::json!({ "url": "https://example.com" })
+            ),
+            launcher::unsupported_platform()
+        );
+        assert!(log.borrow().is_empty());
     }
 
     #[test]

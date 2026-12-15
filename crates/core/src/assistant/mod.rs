@@ -1,6 +1,7 @@
 //! Pure logic for the tools a voice round can call: the clock injected into
 //! the system prompt, the weather from Open-Meteo, web results from
-//! DuckDuckGo, and the music the assistant plays through mpv.
+//! DuckDuckGo, the music the assistant plays through mpv, and the desktop
+//! applications and web pages the launcher opens.
 //!
 //! This module is deterministic on purpose: no network, no clock, no
 //! filesystem, no processes. [`clock_note`] takes the instant and the local
@@ -12,6 +13,7 @@
 use serde_json::{Value, json};
 
 pub mod duckduckgo;
+pub mod launcher;
 pub mod music;
 pub mod open_meteo;
 
@@ -61,8 +63,8 @@ const CLOCK_RULE: &str =
 
 /// The `tools` array of a request, in the wire shape both dialects of
 /// `gentle_core::llm` serialize today, so the model knows what it can call:
-/// the clock needs no tool, and the weather, the search and the five music
-/// tools are offered every round.
+/// the clock needs no tool, and the weather, the search, the five music tools
+/// and the two launcher tools are offered every round.
 pub fn tool_specs() -> Vec<Value> {
     let mut specs = vec![
         json!({
@@ -95,12 +97,13 @@ pub fn tool_specs() -> Vec<Value> {
         }),
     ];
     specs.append(&mut music::tool_specs());
+    specs.append(&mut launcher::tool_specs());
     specs
 }
 
 /// The names [`tool_specs`] offers, for a caller that has to tell a known
 /// tool from a hallucinated one.
-pub fn tool_names() -> [&'static str; 7] {
+pub fn tool_names() -> [&'static str; 9] {
     let [
         play_music,
         play_playlist,
@@ -108,6 +111,7 @@ pub fn tool_names() -> [&'static str; 7] {
         music_next,
         music_volume,
     ] = music::TOOL_NAMES;
+    let [open_app, open_url] = launcher::TOOL_NAMES;
     [
         TOOL_GET_WEATHER,
         TOOL_WEB_SEARCH,
@@ -116,6 +120,8 @@ pub fn tool_names() -> [&'static str; 7] {
         music_stop,
         music_next,
         music_volume,
+        open_app,
+        open_url,
     ]
 }
 

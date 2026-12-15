@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::duckduckgo::{self, SearchHit};
+use super::launcher::{self, AppMatch, DesktopEntry};
 use super::music::{self, IpcReply, LoadMode};
 use super::open_meteo::{self, MeteoError, Place};
 use super::*;
@@ -118,9 +119,9 @@ fn the_system_prompt_carries_the_clock_after_the_personality() {
 }
 
 #[test]
-fn the_tool_specs_offer_the_weather_the_search_and_the_music() {
+fn the_tool_specs_offer_the_weather_the_search_the_music_and_the_launcher() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 7);
+    assert_eq!(specs.len(), 9);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -1010,4 +1011,249 @@ fn the_volume_texts_say_the_number_that_was_really_set() {
     // With nothing playing the volume tool says what the other music tools
     // say, so the model has one sentence for it.
     assert!(music::nothing_playing().contains("nada sonando"));
+}
+
+// ---- launcher (S1/S2/S4): desktop entries, app matching and URLs ---------
+
+#[test]
+fn launcher_tool_specs_take_an_app_name_and_a_url() {
+    let specs = launcher::tool_specs();
+    assert_eq!(specs.len(), 2);
+    let names: Vec<&str> = specs
+        .iter()
+        .map(|spec| spec["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, launcher::TOOL_NAMES);
+    assert_eq!(launcher::TOOL_OPEN_APP, "open_app");
+    assert_eq!(launcher::TOOL_OPEN_URL, "open_url");
+
+    let open_app = &specs[0]["function"];
+    assert_eq!(open_app["name"], "open_app");
+    assert_eq!(
+        open_app["parameters"]["properties"]["app"]["type"],
+        "string"
+    );
+    assert_eq!(open_app["parameters"]["required"], json!(["app"]));
+
+    let open_url = &specs[1]["function"];
+    assert_eq!(open_url["name"], "open_url");
+    assert_eq!(
+        open_url["parameters"]["properties"]["url"]["type"],
+        "string"
+    );
+    assert_eq!(open_url["parameters"]["required"], json!(["url"]));
+
+    // The names also appear in the full catalog, after the music tools.
+    let all: Vec<&str> = tool_names().to_vec();
+    assert_eq!(all.len(), 9);
+    assert_eq!(&all[7..], &["open_app", "open_url"]);
+}
+
+#[test]
+fn launcher_parses_the_main_desktop_entry_section() {
+    let content = concat!(
+        "# a comment\n",
+        "[Desktop Entry]\n",
+        "Type=Application\n",
+        "Name=Firefox\n",
+        "Name[es]=Navegador\n",
+        "Exec=firefox %u\n",
+        "NoDisplay=false\n",
+        "Hidden=false\n",
+        "\n",
+        "[Desktop Action new-window]\n",
+        "Name=Nueva ventana\n",
+        "Exec=firefox --new-window\n",
+    );
+    let entry = launcher::desktop_entry(content).unwrap();
+    assert_eq!(
+        entry,
+        DesktopEntry {
+            name: "Firefox".into(),
+            exec: Some("firefox %u".into()),
+            no_display: false,
+            hidden: false,
+        }
+    );
+    assert!(entry.displays());
+
+    // A `[Desktop Action …]` section before `[Desktop Entry]` must not hide
+    // the real section, and its keys never replace the main ones.
+    let reversed = concat!(
+        "[Desktop Action private]\n",
+        "Name=Private\n",
+        "Exec=firefox --private-window\n",
+        "[Desktop Entry]\n",
+        "Name=Firefox\n",
+        "Exec=firefox %u\n",
+    );
+    assert_eq!(launcher::desktop_entry(reversed).unwrap().name, "Firefox");
+
+    // Flags are read as booleans; any other value is false.
+    let hidden = launcher::desktop_entry(
+        "[Desktop Entry]\nName=Oculta\nExec=oculta\nNoDisplay=true\nHidden=TRUE\n",
+    )
+    .unwrap();
+    assert!(hidden.no_display && hidden.hidden);
+    assert!(!hidden.displays());
+    let shown = launcher::desktop_entry(
+        "[Desktop Entry]\nName=Visible\nExec=visible\nNoDisplay=1\nHidden=yes\n",
+    )
+    .unwrap();
+    assert!(!shown.no_display && !shown.hidden);
+    assert!(shown.displays());
+
+    // Not an application entry: no main section, or no Name.
+    assert_eq!(
+        launcher::desktop_entry("[Desktop Action x]\nName=X\n"),
+        None
+    );
+    assert_eq!(
+        launcher::desktop_entry("[Desktop Entry]\nExec=sin-nombre\n"),
+        None
+    );
+    assert_eq!(launcher::desktop_entry(""), None);
+}
+
+#[test]
+fn launcher_matches_apps_by_exact_word_prefix_and_substring() {
+    let candidates = [
+        ("firefox", "Firefox"),
+        ("firefox-nightly", "Firefox Nightly"),
+        ("terminal", "Terminal"),
+        ("terminal-emulator", "Terminal Emulator"),
+        ("foxit", "Foxit Reader"),
+        ("videos", "Vídeos"),
+        ("gimp", "GIMP"),
+    ];
+
+    // Exact beats word prefix, even with case differences.
+    assert_eq!(
+        launcher::match_app(&candidates, "FIREFOX"),
+        AppMatch::Found(("firefox", "Firefox"))
+    );
+    assert_eq!(
+        launcher::match_app(&candidates, "terminal"),
+        AppMatch::Found(("terminal", "Terminal"))
+    );
+
+    // Word prefix beats substring: "fox" starts the word "Foxit", while
+    // "Firefox" only contains it.
+    assert_eq!(
+        launcher::match_app(&candidates, "fox"),
+        AppMatch::Found(("foxit", "Foxit Reader"))
+    );
+
+    // Substring alone still finds the app.
+    let only_firefox = [("firefox", "Firefox")];
+    assert_eq!(
+        launcher::match_app(&only_firefox, "fox"),
+        AppMatch::Found(("firefox", "Firefox"))
+    );
+
+    // Accents are ignored on both sides.
+    assert_eq!(
+        launcher::match_app(&candidates, "videos"),
+        AppMatch::Found(("videos", "Vídeos"))
+    );
+    assert_eq!(
+        launcher::match_app(&candidates, "VÍDEOS"),
+        AppMatch::Found(("videos", "Vídeos"))
+    );
+
+    // A tie at the best rank is ambiguous, with the tied candidates.
+    let tie = [
+        ("editor-a", "Editor Norte"),
+        ("editor-b", "Editor Sur"),
+        ("other", "Otra Cosa"),
+    ];
+    assert_eq!(
+        launcher::match_app(&tie, "editor"),
+        AppMatch::Ambiguous(vec![
+            ("editor-a", "Editor Norte"),
+            ("editor-b", "Editor Sur"),
+        ])
+    );
+
+    // No match, empty query and a substring that appears nowhere.
+    assert_eq!(launcher::match_app(&candidates, "zzz"), AppMatch::None);
+    assert_eq!(launcher::match_app(&candidates, "   "), AppMatch::None);
+    assert_eq!(launcher::match_app(&[], "firefox"), AppMatch::None);
+}
+
+#[test]
+fn launcher_arguments_are_read_trimmed_and_blank_is_missing() {
+    assert_eq!(
+        launcher::app_query(&json!({ "app": "  Firefox  " })),
+        Some("Firefox".into())
+    );
+    assert_eq!(launcher::app_query(&json!({})), None);
+    assert_eq!(launcher::app_query(&json!({ "app": "  " })), None);
+    assert_eq!(launcher::app_query(&json!({ "app": 7 })), None);
+    assert_eq!(
+        launcher::url_argument(&json!({ "url": " https://example.com/a " })),
+        Some("https://example.com/a".into())
+    );
+    assert_eq!(launcher::url_argument(&json!({})), None);
+    assert_eq!(launcher::url_argument(&json!({ "url": "\t" })), None);
+    assert_eq!(launcher::url_argument(&json!({ "url": false })), None);
+}
+
+#[test]
+fn launcher_url_validator_allows_only_http_and_https() {
+    for allowed in [
+        "http://example.com",
+        "https://example.com/a?b=c#d",
+        "http://127.0.0.1:5173/",
+        "https://es.wikipedia.org/wiki/Nova",
+    ] {
+        assert!(launcher::allowed_url(allowed), "{allowed}");
+    }
+    for rejected in [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,<h1>x</h1>",
+        "ftp://example.com/file",
+        "steam://run/123",
+        "mailto:user@example.com",
+        "https://",
+        "http://",
+        "--remote-debugging-port=9222",
+        "https://example.com/a b",
+        "https://exa\nmple.com",
+        " https://example.com",
+    ] {
+        assert!(!launcher::allowed_url(rejected), "{rejected}");
+    }
+}
+
+#[test]
+fn launcher_texts_say_what_happened_in_spanish() {
+    assert!(launcher::missing_app().contains("app"));
+    assert!(launcher::missing_url().contains("url"));
+    assert!(launcher::app_not_found("Zeppelin").contains("Zeppelin"));
+    // No match lists nothing sensitive: the sentence names no installed app.
+    let not_found = launcher::app_not_found("Zeppelin");
+    assert!(!not_found.contains("Firefox"), "{not_found}");
+
+    let ambiguous = launcher::app_ambiguous(
+        "editor",
+        &["Editor Norte", "Editor Sur", "Editor Oeste", "Editor Este"],
+    );
+    assert!(ambiguous.contains("Editor Norte"), "{ambiguous}");
+    assert!(ambiguous.contains("Editor Sur"), "{ambiguous}");
+    // Only the top candidates are named, not an endless list.
+    assert!(!ambiguous.contains("Editor Este"), "{ambiguous}");
+
+    let rejected = launcher::url_rejected();
+    assert!(
+        rejected.contains("http") && rejected.contains("https"),
+        "{rejected}"
+    );
+    assert!(launcher::unsupported_platform().contains("plataforma"));
+    assert!(launcher::app_opened("Firefox").contains("Firefox"));
+    assert!(launcher::url_opened("https://example.com").contains("https://example.com"));
+    assert!(launcher::spawn_failed("permission denied").contains("permission denied"));
 }

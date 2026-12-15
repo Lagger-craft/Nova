@@ -101,6 +101,7 @@ pub struct ProviderConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub default_provider: String,
+    pub fallback_provider: Option<String>,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub system_prompt: Option<String>,
 }
@@ -111,6 +112,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     default_provider: String,
+    #[serde(default)]
+    fallback_provider: Option<String>,
     #[serde(default)]
     providers: BTreeMap<String, RawProvider>,
     #[serde(default)]
@@ -209,8 +212,17 @@ impl Config {
                 known_providers(&providers)
             )));
         }
+        if let Some(fallback) = raw.fallback_provider.as_deref()
+            && !providers.contains_key(fallback)
+        {
+            return Err(LlmError::new(format!(
+                "provider '{fallback}' is not defined in the config (known: {})",
+                known_providers(&providers)
+            )));
+        }
         Ok(Self {
             default_provider: raw.default_provider,
+            fallback_provider: raw.fallback_provider,
             providers,
             system_prompt: raw.system_prompt,
         })
@@ -992,6 +1004,31 @@ default_model = "mimo"
             "{message}"
         );
         assert!(parsed().provider(Some("gone")).is_err());
+    }
+
+    #[test]
+    fn fallback_provider_is_accepted_when_it_is_defined_and_loaded_from_a_file() {
+        let input = format!("fallback_provider = \"cloud\"\n{TEXT}");
+        let cfg = Config::parse(&input).expect("valid config with fallback");
+        assert_eq!(cfg.fallback_provider.as_deref(), Some("cloud"));
+        let dir = TestDir::new("fallback");
+        let path = dir.write("config.toml", &input);
+        let loaded = Config::load(&path).expect("loaded fallback config");
+        assert_eq!(loaded.default_provider, "local");
+        assert_eq!(loaded.fallback_provider.as_deref(), Some("cloud"));
+    }
+
+    #[test]
+    fn fallback_provider_must_resolve_to_a_defined_provider() {
+        let input = format!("fallback_provider = \"gone\"\n{TEXT}");
+        let message = error(&input);
+        assert!(
+            message.contains("provider 'gone' is not defined in the config (known: cloud, local)"),
+            "{message}"
+        );
+        let same = Config::parse(&format!("fallback_provider = \"local\"\n{TEXT}"))
+            .expect("a fallback equal to the default is allowed");
+        assert_eq!(same.fallback_provider.as_deref(), Some("local"));
     }
 
     #[test]

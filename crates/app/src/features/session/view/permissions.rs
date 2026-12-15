@@ -13,6 +13,27 @@ use crate::shared::ui;
 use gentle_core::gentle_state::PermissionMode;
 
 impl SessionView {
+    /// The mode the picker treats as this session's default: the folder's
+    /// saved default (the mode in effect here once applied), else the server's
+    /// global default, else the live mode.
+    pub(in crate::features::session) fn picker_default(&self) -> Option<PermissionMode> {
+        self.folder_default.or(self.default_mode).or(self.mode)
+    }
+
+    /// The mode a pending switch will apply, if one was queued. A folder
+    /// without its own default keeps the server-default/live difference; a
+    /// folder default applies live with `persist: false` and never queues a
+    /// restart, so only a legacy switch is pending there.
+    pub(in crate::features::session) fn picker_pending(&self) -> Option<PermissionMode> {
+        let current = self.mode?;
+        let target = if self.folder_default.is_some() {
+            self.legacy_switch?
+        } else {
+            self.default_mode?
+        };
+        (target != current).then_some(target)
+    }
+
     pub(crate) fn open_permission_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_model_picker(false, window, cx);
         self.live.effort_picker = false;
@@ -30,8 +51,8 @@ impl SessionView {
         // conversation, mid-turn once the turn ends, and the chip shows both
         // until then.
         let current = self.mode;
-        let default = self.default_mode.or(current);
-        let pending = default.filter(|d| current.is_some_and(|c| c != *d));
+        let default = self.picker_default();
+        let pending = self.picker_pending();
         let (icon, color) = mode_style(current);
         let weak = cx.entity().downgrade();
         let permissions = language::text(cx, "session.permissions.title");
@@ -70,6 +91,9 @@ impl SessionView {
             })
             .tooltip(tooltip);
         let toggle = weak.clone();
+        let save_mode = current
+            .or(default)
+            .unwrap_or(gentle_core::gentle_state::PermissionMode::Normal);
         Popover::new("mode-popover")
             .anchor(Anchor::BottomRight)
             .trigger(trigger)
@@ -86,6 +110,7 @@ impl SessionView {
             .w(rems(340. / 16.))
             .appearance(false)
             .content(move |_, window, cx| {
+                let save_weak = weak.clone();
                 // ↑/↓ from the mode in force, Enter picks it, as a click.
                 let start = PermissionMode::ALL
                     .iter()
@@ -183,6 +208,33 @@ impl SessionView {
                                 }
                                 None => language::text(cx, "session.permissions.applies_now"),
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("save-folder-default")
+                            .debug_selector(|| "save-folder-default".into())
+                            .px_2()
+                            .py_1p5()
+                            .rounded(rems(ui::ISLAND_ROW / 16.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ui::surface_hover()))
+                            .on_click(cx.listener(
+                                move |state: &mut PopoverState, _, window, cx| {
+                                    state.dismiss(window, cx);
+                                    let _ = save_weak.update(cx, |this, cx| {
+                                        this.save_folder_default(save_mode, cx)
+                                    });
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(rems(12. / 16.))
+                                    .text_color(ui::accent())
+                                    .child(language::text(
+                                        cx,
+                                        "session.permissions.save_folder_default",
+                                    )),
+                            ),
                     );
                 let pick = weak.clone();
                 let content = keys.list(

@@ -21,7 +21,7 @@ pub use presentation::{LayoutPreset, LayoutProfile, LayoutProfiles, LayoutTool, 
 mod tests;
 
 pub use gentle_core::workspaces::{TabStamps, unique_name};
-pub use store::{load, save};
+pub use store::{folder_permission_default, load, save, save_folder_permission_default};
 
 /// One pane as saved: enough to build it again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

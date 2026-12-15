@@ -175,6 +175,10 @@ impl SessionView {
     pub fn change_cwd(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.paths = std::sync::Arc::new(super::view::PathLookup::new(cwd.clone()));
         self.cwd = cwd;
+        self.folder_default =
+            crate::features::workspaces::folder_permission_default(&self.cwd.to_string_lossy());
+        self.folder_default_applied = false;
+        self.legacy_switch = None;
         // A conversation still waiting to be resumed belongs to the old folder.
         self.backend.pending_session = None;
         self.restored_title = None;
@@ -256,6 +260,79 @@ impl SessionView {
         }
     }
 
+    /// Once the server has confirmed this session's live mode (Desktop RPC),
+    /// start it in this folder's saved default when one is configured and
+    /// differs, without persisting it as the global default (`persist: false`).
+    /// Runs once per backend start, so later live changes are left alone.
+    pub(super) fn apply_folder_default(&mut self, cx: &mut Context<Self>) {
+        if self.folder_default_applied {
+            return;
+        }
+        let Some(saved) = self.folder_default else {
+            return;
+        };
+        let Some(live) = self
+            .permission
+            .confirmed()
+            .mode
+            .map(super::from_desktop_mode)
+        else {
+            return;
+        };
+        self.folder_default_applied = true;
+        if live == saved {
+            return;
+        }
+        let applied = self.permission.set_permission_mode(
+            self.desktop.session(),
+            super::to_desktop_mode(saved),
+            Some(false),
+        );
+        if matches!(
+            applied.report,
+            Some(Report::Unsupported) | Some(Report::NotReady)
+        ) {
+            return;
+        }
+        self.apply_permission(applied, cx);
+    }
+
+    /// Save `mode` as this folder's default permission mode in Nova's own
+    /// `workspaces.json`, leaving the global `permission-mode.json` default
+    /// alone. Sessions opened here start in it.
+    pub(super) fn save_folder_default(
+        &mut self,
+        mode: gentle_core::gentle_state::PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.cwd.to_string_lossy().into_owned();
+        let result = crate::features::workspaces::save_folder_permission_default(&folder, mode);
+        self.finish_save_folder_default(result, mode, cx);
+    }
+
+    fn finish_save_folder_default(
+        &mut self,
+        result: std::io::Result<()>,
+        mode: gentle_core::gentle_state::PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.folder_default = Some(mode);
+                let saved = language::text(cx, "session.permissions.folder_default_saved");
+                let name = language::text(cx, mode.label_key());
+                self.transcript
+                    .notice(NoticeLevel::Info, format!("{saved} {name}"));
+            }
+            Err(error) => {
+                let note = language::text(cx, "session.permissions.folder_default_not_saved");
+                self.transcript
+                    .notice(NoticeLevel::Error, format!("{note} {error}"));
+            }
+        }
+        cx.notify();
+    }
+
     /// The legacy mode switch: save `mode` as the default and restart the
     /// backend on the same conversation (mid-turn, once the turn ends). New
     /// sessions start in it too. Used only when Gentle Desktop cannot switch
@@ -276,9 +353,11 @@ impl SessionView {
         }
         self.default_mode = Some(mode);
         if self.mode == Some(mode) {
+            self.legacy_switch = None;
             cx.notify();
             return;
         }
+        self.legacy_switch = Some(mode);
         if !self.backend.started {
             // A tab not started yet starts in the saved mode anyway.
         } else if self.transcript.items.is_empty() {
@@ -312,9 +391,11 @@ impl SessionView {
         }
         self.default_mode = Some(mode);
         if self.mode == Some(mode) || !self.backend.started {
+            self.legacy_switch = None;
             cx.notify();
             return;
         }
+        self.legacy_switch = Some(mode);
         self.backend.restart_pending = true;
         let waiting = mode_switch(cx, mode);
         self.transcript.notice(NoticeLevel::Info, waiting);
@@ -375,6 +456,10 @@ impl SessionView {
         // Desktop answers and event numbering are gone.
         self.desktop.reset();
         self.permission.reset(self.desktop.session());
+        self.folder_default =
+            crate::features::workspaces::folder_permission_default(&self.cwd.to_string_lossy());
+        self.folder_default_applied = false;
+        self.legacy_switch = None;
         self.transcript = Transcript::default();
         self.markdown.clear();
         self.expanded.clear();
@@ -1076,6 +1161,199 @@ mod tests {
             mode_action(Some(&Report::Timeout)),
             ModeAction::Report
         ));
+    }
+
+    /// A configured folder default starts the live session in that mode
+    /// without persisting it as the global default; a folder without a
+    /// default sends nothing and keeps the existing behavior.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_folder_default_applies_at_start_without_persisting_the_global_default(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gentle_core::gentle_state::PermissionMode::{Auto, Normal, Yolo};
+        use pi_rpc::UiMethod;
+        use pi_rpc::desktop_rpc::{Capabilities, SCHEMA, WIDGET_KEY};
+        use serde_json::json;
+
+        let dir = temp_dir("folder-default");
+        let spec = pi_rpc::LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec cat > /dev/null".into()],
+            cwd: dir.clone(),
+            env: Vec::new(),
+            launcher: "/bin/sh".into(),
+            bundled: None,
+        };
+        cx.executor().allow_parking();
+        for folder_default in [Some(Yolo), None] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+            });
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let mut view = super::SessionView::new(dir.clone(), None, window, cx, false);
+                view.folder_default = folder_default;
+                view.default_mode = Some(Auto);
+                view.start_stand_in(&spec, window, cx);
+                view
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.permission.set_capabilities(Capabilities {
+                    methods: vec!["get_permission_mode".into(), "set_permission_mode".into()],
+                    events: vec![],
+                    schema: None,
+                    command: None,
+                    widget: None,
+                });
+                let seeded = view.permission.seed(view.desktop.session());
+                let id = seeded.sends[0].request.request_id().to_string();
+                let record = pi_rpc::UiRequest {
+                    id: "ui-1".into(),
+                    timeout: None,
+                    method: UiMethod::SetWidget {
+                        key: WIDGET_KEY.into(),
+                        lines: Some(vec![
+                            json!({
+                                "schema": SCHEMA,
+                                "kind": "response",
+                                "requestId": id,
+                                "ok": true,
+                                "data": {"mode": "normal", "default_mode": "auto"},
+                            })
+                            .to_string(),
+                        ]),
+                        placement: None,
+                    },
+                };
+                view.handle_batch(vec![pi_rpc::Incoming::Ui(record)], window, cx);
+                assert_eq!(
+                    view.permission.confirmed().mode,
+                    Some(pi_rpc::desktop_rpc::PermissionMode::Normal)
+                );
+                assert_eq!(view.mode, Some(Normal));
+                assert_eq!(view.default_mode, Some(Auto));
+                if folder_default == Some(Yolo) {
+                    let requested = view
+                        .permission
+                        .requested()
+                        .expect("the folder default is applied");
+                    assert_eq!(requested.mode, pi_rpc::desktop_rpc::PermissionMode::Yolo);
+                    assert_eq!(
+                        requested.persist,
+                        Some(false),
+                        "the global default is not persisted"
+                    );
+                    // F2: the picker shows the applied folder default, and no
+                    // restart switch is pending for the global default.
+                    assert_eq!(view.picker_default(), Some(Yolo));
+                    assert_eq!(view.picker_pending(), None);
+                } else {
+                    assert!(
+                        view.permission.requested().is_none(),
+                        "no folder default leaves the session as it was"
+                    );
+                    assert_eq!(view.picker_default(), Some(Auto));
+                    assert_eq!(view.picker_pending(), Some(Auto));
+                }
+            });
+            stop(&view, cx);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Replacing the conversation in the same tab (new/clone/switch) re-seeds
+    /// the permission slice and re-applies the folder default to the new
+    /// session with `persist: false`, instead of only once per backend start.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_folder_default_reapplies_after_the_conversation_is_replaced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gentle_core::gentle_state::PermissionMode::{Normal, Yolo};
+        use pi_rpc::UiMethod;
+        use pi_rpc::desktop_rpc::{Capabilities, SCHEMA, WIDGET_KEY};
+        use serde_json::json;
+
+        let dir = temp_dir("folder-default-new-session");
+        let spec = pi_rpc::LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec cat > /dev/null".into()],
+            cwd: dir.clone(),
+            env: Vec::new(),
+            launcher: "/bin/sh".into(),
+            bundled: None,
+        };
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(dir.clone(), None, window, cx, false);
+            view.folder_default = Some(Normal);
+            view.default_mode = Some(Yolo);
+            view.start_stand_in(&spec, window, cx);
+            view
+        });
+        let confirm = |view: &mut super::SessionView, mode: &str, default_mode: &str| {
+            view.permission.set_capabilities(Capabilities {
+                methods: vec!["get_permission_mode".into(), "set_permission_mode".into()],
+                events: vec![],
+                schema: None,
+                command: None,
+                widget: None,
+            });
+            let seeded = view.permission.seed(view.desktop.session());
+            let id = seeded.sends[0].request.request_id().to_string();
+            pi_rpc::UiRequest {
+                id: "ui-1".into(),
+                timeout: None,
+                method: UiMethod::SetWidget {
+                    key: WIDGET_KEY.into(),
+                    lines: Some(vec![
+                        json!({
+                            "schema": SCHEMA,
+                            "kind": "response",
+                            "requestId": id,
+                            "ok": true,
+                            "data": {"mode": mode, "default_mode": default_mode},
+                        })
+                        .to_string(),
+                    ]),
+                    placement: None,
+                },
+            }
+        };
+        view.update_in(cx, |view, window, cx| {
+            let record = confirm(view, "yolo", "yolo");
+            view.handle_batch(vec![pi_rpc::Incoming::Ui(record)], window, cx);
+            let requested = view
+                .permission
+                .requested()
+                .expect("the folder default is applied");
+            assert_eq!(requested.mode, pi_rpc::desktop_rpc::PermissionMode::Normal);
+            assert_eq!(requested.persist, Some(false));
+            assert!(view.folder_default_applied);
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.reset_conversation();
+            view.reset_desktop_channel();
+            assert!(
+                !view.folder_default_applied,
+                "replacing the conversation re-arms the folder default"
+            );
+            let record = confirm(view, "yolo", "yolo");
+            view.handle_batch(vec![pi_rpc::Incoming::Ui(record)], window, cx);
+            let requested = view
+                .permission
+                .requested()
+                .expect("the folder default is re-applied to the new session");
+            assert_eq!(requested.mode, pi_rpc::desktop_rpc::PermissionMode::Normal);
+            assert_eq!(requested.persist, Some(false));
+        });
+        stop(&view, cx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A headless tab whose backend is `program`, reached as a command

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{SessionView, composer_text, drawn, type_in_composer};
+use super::{SessionView, click, composer_text, drawn, type_in_composer};
 use gentle_core::transcript::{Block, Item};
 use gpui_kit::{AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext};
 
@@ -212,6 +212,78 @@ fn legacy_permission_fallback_stays_on_its_own_machine(cx: &mut TestAppContext) 
         crate::shared::gentle_state::read_default_mode(&config),
         Some(Normal)
     );
+}
+
+/// A folder default saved from the picker is Nova-owned, applies to
+/// sessions opened in that folder over the global default, and leaves
+/// `permission-mode.json` alone.
+#[gpui::test]
+fn saving_a_folder_default_uses_nova_storage_and_beats_the_global_default(cx: &mut TestAppContext) {
+    use gentle_core::gentle_state::PermissionMode::{Auto, Normal, Yolo};
+    use gpui_kit::base::Root;
+
+    if crate::features::workspace::isolate_test_homes(
+        "features::session::view_tests::conversation_only::saving_a_folder_default_uses_nova_storage_and_beats_the_global_default",
+    ) {
+        return;
+    }
+    let config = pi_rpc::resolve_homes().config;
+    crate::shared::gentle_state::save_default_mode(&config, Normal).unwrap();
+    cx.update(gpui_kit::init);
+    let dir = std::env::temp_dir().join(format!("folder-default-save-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let other = dir.join("other").to_string_lossy().into_owned();
+    crate::features::workspaces::save_folder_permission_default(&folder, Auto).unwrap();
+
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let tab = cx.new(|cx| {
+            let mut view = SessionView::new(dir.clone(), None, window, cx, false);
+            view.backend.started = true;
+            view
+        });
+        let other_tab = cx.new(|cx| {
+            let mut view = SessionView::new(dir.join("other"), None, window, cx, false);
+            view.backend.started = true;
+            view
+        });
+        built = Some((tab.clone(), other_tab));
+        Root::new(tab, window, cx)
+    });
+    let (tab, other_tab) = built.unwrap();
+    // The folder default beats the global default when the tab is created.
+    tab.read_with(cx, |tab, _| {
+        assert_eq!(tab.folder_default, Some(Auto));
+        assert_eq!(tab.default_mode, Some(Auto));
+    });
+    // A folder without its own default keeps the global one.
+    other_tab.read_with(cx, |tab, _| {
+        assert_eq!(tab.folder_default, None);
+        assert_eq!(tab.default_mode, Some(Normal));
+    });
+
+    tab.update_in(cx, |tab, window, cx| {
+        tab.mode = Some(Yolo);
+        tab.open_permission_picker(window, cx);
+    });
+    assert!(drawn(cx, "save-folder-default"));
+    click(cx, "save-folder-default");
+    tab.read_with(cx, |tab, _| assert_eq!(tab.folder_default, Some(Yolo)));
+    assert_eq!(
+        crate::features::workspaces::folder_permission_default(&folder),
+        Some(Yolo)
+    );
+    assert_eq!(
+        crate::features::workspaces::folder_permission_default(&other),
+        None
+    );
+    // The global default file is unchanged.
+    assert_eq!(
+        crate::shared::gentle_state::read_default_mode(&config),
+        Some(Normal)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]

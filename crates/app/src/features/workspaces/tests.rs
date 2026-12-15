@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::store::{load_from, save_to};
+use super::store::{load_folder_defaults_from, load_from, save_folder_default_to, save_to};
 use super::{
     Badge, BadgeColor, BadgeIcon, SavedPane, SavedState, SavedTab, SavedWorkspace, TabLayout,
     TabStamps, VERSION,
@@ -157,6 +157,64 @@ fn mixed_sidebar_width_keys_keep_workspaces_and_prefer_modern_width() {
     assert_eq!(state.tabs_sidebar_width, 333.);
     assert_eq!(state.files_sidebar_width, 302.);
     assert_eq!(serde_json::to_value(&state).unwrap()["sidebar_width"], 333.);
+}
+
+/// Per-folder permission defaults live in the app's own workspaces.json
+/// (never in permission-mode.json) and survive workspace saves.
+#[test]
+fn folder_permission_defaults_round_trip_and_survive_workspace_saves() {
+    use gentle_core::gentle_state::PermissionMode;
+
+    let scratch = crate::TestDir::new();
+    let path = scratch.0.join("workspaces.json");
+    let state = sample();
+    save_to(&path, &state).unwrap();
+    save_folder_default_to(&path, "/tmp/project", PermissionMode::Yolo).unwrap();
+    assert_eq!(load_from(&path), Some(state.clone()));
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored["folder_permission_modes"]["/tmp/project"], "yolo");
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.get("/tmp/project"), Some(PermissionMode::Yolo));
+    assert_eq!(
+        defaults.resolve("/elsewhere", Some(PermissionMode::Auto)),
+        PermissionMode::Auto
+    );
+    // A later workspaces save keeps what was stored.
+    let mut changed = state.clone();
+    changed.current = 0;
+    changed.workspaces[0].name = "Renamed".into();
+    save_to(&path, &changed).unwrap();
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.get("/tmp/project"), Some(PermissionMode::Yolo));
+    assert_eq!(load_from(&path), Some(changed));
+    // A second folder adds to the map.
+    save_folder_default_to(&path, "/tmp", PermissionMode::Auto).unwrap();
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.len(), 2);
+    assert_eq!(defaults.get("/tmp"), Some(PermissionMode::Auto));
+    // A blank folder is refused and leaves the file unchanged.
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(save_folder_default_to(&path, "  ", PermissionMode::Normal).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // Unknown saved modes are ignored on read.
+    std::fs::write(
+        &path,
+        r#"{"folder_permission_modes":{"/bad":"bogus","/ok":"auto"}}"#,
+    )
+    .unwrap();
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults.get("/ok"), Some(PermissionMode::Auto));
+    // Writing to a fresh path creates the file with the entry and no
+    // Gentle Shell permission-mode.json.
+    let fresh = scratch.0.join("fresh").join("workspaces.json");
+    save_folder_default_to(&fresh, "/Projects", PermissionMode::SuperYolo).unwrap();
+    assert_eq!(
+        load_folder_defaults_from(&fresh).unwrap().get("/Projects"),
+        Some(PermissionMode::SuperYolo)
+    );
+    assert!(!scratch.0.join("permission-mode.json").exists());
 }
 
 #[test]
@@ -363,4 +421,44 @@ fn tab_stamps_round_trip_and_are_optional() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert_eq!(back.workspaces, state.workspaces);
     assert!(back.workspaces[1].tabs[0].stamps.is_unset());
+}
+
+/// Verifier probe (T2/S1): malformed workspaces.json data is refused without
+/// overwriting bytes, bad folder entries are ignored without panicking, and
+/// workspace saves keep valid folder defaults.
+#[test]
+fn t2_malformed_folder_defaults_are_refused_or_ignored_without_panics() {
+    use gentle_core::gentle_state::PermissionMode;
+    let scratch = crate::TestDir::new();
+    let non_object = scratch.0.join("array.json");
+    std::fs::write(&non_object, b"[1,2,3]").unwrap();
+    let before = std::fs::read(&non_object).unwrap();
+    assert!(save_folder_default_to(&non_object, "/tmp/project", PermissionMode::Yolo).is_err());
+    assert_eq!(std::fs::read(&non_object).unwrap(), before);
+    let broken = scratch.0.join("broken.json");
+    std::fs::write(&broken, b"{ not json").unwrap();
+    let before = std::fs::read(&broken).unwrap();
+    assert!(save_folder_default_to(&broken, "/tmp/project", PermissionMode::Yolo).is_err());
+    assert_eq!(std::fs::read(&broken).unwrap(), before);
+    let path = scratch.0.join("workspaces.json");
+    std::fs::write(
+        &path,
+        r#"{"version":1,"current":0,"workspaces":[],"sidebar":true,"tab_layout":"horizontal","sidebar_width":100.0,"files_sidebar_width":100.0,"sidebar_compact":false,"tabs_sidebar_hidden":false,"folder_permission_modes":{"/ok":"auto","/num":1,"/null":null,"/arr":[],"/upper":"AUTO","/bad":"bogus","   ":"yolo"}}"#,
+    )
+    .unwrap();
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults.get("/ok"), Some(PermissionMode::Auto));
+    save_folder_default_to(&path, "/second", PermissionMode::SuperYolo).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        stored["folder_permission_modes"],
+        serde_json::json!({"/ok": "auto", "/second": "super-yolo"})
+    );
+    save_to(&path, &sample()).unwrap();
+    let defaults = load_folder_defaults_from(&path).unwrap();
+    assert_eq!(defaults.len(), 2);
+    assert_eq!(defaults.get("/second"), Some(PermissionMode::SuperYolo));
+    assert_eq!(load_from(&path), Some(sample()));
 }

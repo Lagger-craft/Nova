@@ -45,6 +45,15 @@ impl PermissionMode {
         }
     }
 
+    /// The built-in placeholder for a session with no folder or global
+    /// default: Gentle Shell then starts in Normal.
+    pub const BUILT_IN: Self = Self::Normal;
+
+    /// From its stable id (`normal`, `auto`, `yolo`, `super-yolo`).
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.id() == id)
+    }
+
     /// From the `gentle:mode` status text, `Permissions: SUPER-YOLO`
     /// (lib/yolo-session-policy.ts).
     pub fn from_status(text: &str) -> Option<Self> {
@@ -53,7 +62,82 @@ impl PermissionMode {
             .strip_prefix("Permissions:")?
             .trim()
             .to_ascii_lowercase();
-        Self::ALL.into_iter().find(|m| m.id() == mode)
+        Self::from_id(&mode)
+    }
+}
+
+/// Why a folder-scoped permission default was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderDefaultError {
+    EmptyFolder,
+    UnknownMode,
+}
+
+/// A default permission mode for each configured workspace folder (S1).
+/// Keys are the folder path strings as given: this is pure data with no
+/// filesystem access; storing and serializing it belongs to the app layer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderPermissionModes {
+    by_folder: std::collections::BTreeMap<String, PermissionMode>,
+}
+
+impl FolderPermissionModes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The mode saved for `folder`, matched exactly as given.
+    pub fn get(&self, folder: &str) -> Option<PermissionMode> {
+        self.by_folder.get(folder).copied()
+    }
+
+    /// Save `mode` for `folder`; an empty or blank folder is refused.
+    pub fn set(&mut self, folder: &str, mode: PermissionMode) -> Result<(), FolderDefaultError> {
+        if folder.trim().is_empty() {
+            return Err(FolderDefaultError::EmptyFolder);
+        }
+        self.by_folder.insert(folder.to_string(), mode);
+        Ok(())
+    }
+
+    /// Forget `folder`'s default, returning what it was.
+    pub fn remove(&mut self, folder: &str) -> Option<PermissionMode> {
+        self.by_folder.remove(folder)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_folder.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_folder.len()
+    }
+
+    /// Saved `(folder, mode id)` pairs, ignoring empty folders and unknown
+    /// mode ids instead of failing the whole list.
+    pub fn from_entries(entries: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut modes = Self::new();
+        for (folder, mode_id) in entries {
+            if let Some(mode) = PermissionMode::from_id(&mode_id) {
+                let _ = modes.set(&folder, mode);
+            }
+        }
+        modes
+    }
+
+    /// The `(folder, mode id)` pairs to serialize.
+    pub fn entries(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.by_folder
+            .iter()
+            .map(|(folder, mode)| (folder.clone(), mode.id().to_string()))
+    }
+
+    /// What a session opened in `folder` starts in: that folder's default,
+    /// else the global default, else the built-in placeholder (Normal).
+    pub fn resolve(&self, folder: &str, global_default: Option<PermissionMode>) -> PermissionMode {
+        self.get(folder)
+            .or(global_default)
+            .unwrap_or(PermissionMode::BUILT_IN)
     }
 }
 
@@ -393,6 +477,85 @@ mod tests {
             Some(PermissionMode::Normal)
         );
         assert_eq!(PermissionMode::from_status("something else"), None);
+    }
+
+    #[test]
+    fn mode_ids_parse_and_round_trip() {
+        for mode in PermissionMode::ALL {
+            assert_eq!(PermissionMode::from_id(mode.id()), Some(mode));
+        }
+        assert_eq!(PermissionMode::from_id("bogus"), None);
+        assert_eq!(PermissionMode::from_id(""), None);
+    }
+
+    #[test]
+    fn a_session_resolves_folder_then_global_then_placeholder() {
+        use PermissionMode::{Auto, Normal, SuperYolo, Yolo};
+
+        let mut defaults = FolderPermissionModes::new();
+        defaults.set("/home/me/Projects", Yolo).unwrap();
+
+        // The folder default beats the global one.
+        assert_eq!(defaults.resolve("/home/me/Projects", Some(Auto)), Yolo);
+        // A folder without its own default reuses the global one.
+        assert_eq!(defaults.resolve("/home/me/other", Some(Auto)), Auto);
+        // Neither configured: the built-in placeholder (Normal).
+        assert_eq!(defaults.resolve("/home/me/other", None), Normal);
+        assert_eq!(PermissionMode::BUILT_IN, Normal);
+        // Keys match the folder string as given: no parent or child matching.
+        assert_eq!(defaults.resolve("/home/me/Projects/repo", Some(Auto)), Auto);
+        assert_eq!(defaults.resolve("/home/me", Some(SuperYolo)), SuperYolo);
+    }
+
+    #[test]
+    fn folder_defaults_validate_and_ignore_bad_saved_entries() {
+        use PermissionMode::{Auto, Yolo};
+
+        let mut defaults = FolderPermissionModes::new();
+        assert!(defaults.is_empty());
+        assert_eq!(defaults.set("", Yolo), Err(FolderDefaultError::EmptyFolder));
+        assert_eq!(
+            defaults.set("   ", Yolo),
+            Err(FolderDefaultError::EmptyFolder)
+        );
+        assert!(defaults.is_empty());
+        assert_eq!(defaults.get("/Projects"), None);
+
+        defaults.set("/Projects", Yolo).unwrap();
+        assert_eq!(defaults.get("/Projects"), Some(Yolo));
+        assert_eq!(defaults.len(), 1);
+        // Setting the same folder again replaces its mode.
+        defaults.set("/Projects", Auto).unwrap();
+        assert_eq!(defaults.get("/Projects"), Some(Auto));
+        assert_eq!(defaults.len(), 1);
+
+        // Removing forgets only that folder.
+        defaults.set("/Other", Yolo).unwrap();
+        assert_eq!(defaults.remove("/Projects"), Some(Auto));
+        assert_eq!(defaults.get("/Projects"), None);
+        assert_eq!(defaults.get("/Other"), Some(Yolo));
+
+        // Saved entries: unknown mode ids and empty folders are ignored;
+        // valid ones come back, and serialization pairs round-trip.
+        let loaded = FolderPermissionModes::from_entries([
+            ("/Projects".to_string(), "yolo".to_string()),
+            ("/Bad".to_string(), "bogus".to_string()),
+            (" ".to_string(), "auto".to_string()),
+            ("/Auto".to_string(), "auto".to_string()),
+        ]);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.get("/Projects"), Some(Yolo));
+        assert_eq!(loaded.get("/Bad"), None);
+        assert_eq!(loaded.get("/Auto"), Some(Auto));
+        let pairs: Vec<(String, String)> = loaded.entries().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("/Auto".to_string(), "auto".to_string()),
+                ("/Projects".to_string(), "yolo".to_string()),
+            ]
+        );
+        assert_eq!(FolderPermissionModes::from_entries(pairs), loaded);
     }
 
     #[test]

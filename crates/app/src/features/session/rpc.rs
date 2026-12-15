@@ -569,12 +569,14 @@ impl SessionView {
     /// request and event baseline (without rewinding request ids) and returns
     /// the channel to Idle, so the `refresh_state` that follows re-probes
     /// capabilities and the supervision lists re-seed exactly once behind it.
-    /// The permission slice keeps its confirmed mode; its capabilities are
-    /// refreshed by the same re-probe. The subscription and design slices are
-    /// reset with the channel; the design canvas re-seeds once behind the new
-    /// probe.
+    /// The permission slice is reset too (the new session may start in another
+    /// mode), so it re-seeds and this folder's default applies to it again.
+    /// The subscription and design slices are reset with the channel; the
+    /// design canvas re-seeds once behind the new probe.
     pub(super) fn reset_desktop_channel(&mut self) {
         self.desktop.reset();
+        self.permission.reset(self.desktop.session());
+        self.folder_default_applied = false;
     }
 
     /// Cancel one running background job over `cancel_job`. There is no job
@@ -624,6 +626,7 @@ impl SessionView {
         if changed {
             cx.notify();
         }
+        self.apply_folder_default(cx);
     }
 
     /// Hand Gentle Desktop requests to the backend. Each one is a `prompt` the

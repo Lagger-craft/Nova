@@ -17,7 +17,7 @@ session, and git publish flows (push/PR with explicit consent).
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S6, S2 | worker: MCP management UI on Integrations › MCP (add/edit/remove via `gentle-shell mcp add/remove`), Supabase preset; pure arg-builder in gentle-core with tests; both locale files | pending |
+| T1 | S6, S2 | worker: MCP management UI on Integrations › MCP (add/edit/remove via `gentle-shell mcp add/remove`), Supabase preset; pure arg-builder in gentle-core with tests; both locale files | 0cf08011 |
 | T2 | S1 | worker: per-workspace default permission mode (folder-scoped resolution of permission-mode.json) | pending |
 | T3 | S3 | worker: voice dictation wired into the agent session composer (existing voice/ STT → SessionView submit) | pending |
 | T4 | S5 | worker: confirmation dialogs on push/commit/pull actions | pending |

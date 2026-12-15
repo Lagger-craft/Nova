@@ -261,10 +261,21 @@ pub struct SessionView {
     /// status), and the default new sessions start in. Both follow Desktop
     /// RPC's `get_permission_mode` / `set_permission_mode` /
     /// `permission_mode_changed` once that slice answers. `default_mode`
-    /// starts as `permission-mode.json`, only a placeholder until then and
-    /// the source for an older Shell without Desktop RPC.
+    /// starts as this folder's saved default, else `permission-mode.json`,
+    /// only a placeholder until then and the source for an older Shell
+    /// without Desktop RPC.
     mode: Option<gentle_core::gentle_state::PermissionMode>,
     default_mode: Option<gentle_core::gentle_state::PermissionMode>,
+    /// The default permission mode saved for this tab's folder in Nova's own
+    /// storage (S1), if any. Applied once the server confirms the live mode
+    /// at start/resume, without persisting it as the global default.
+    folder_default: Option<gentle_core::gentle_state::PermissionMode>,
+    /// Whether this backend start already applied `folder_default`, so a
+    /// later live change (or the person's picker click) is never overridden.
+    folder_default_applied: bool,
+    /// A legacy save-and-restart mode switch this tab queued: the picker
+    /// shows it as pending instead of mistaking a folder default for one.
+    legacy_switch: Option<gentle_core::gentle_state::PermissionMode>,
     _agents_ticker: Task<()>,
     /// The background job output on screen and its poll.
     job_output: agents::JobOutputView,
@@ -508,6 +519,8 @@ impl SessionView {
         let live_slots = crate::shared::overlay::LiveSlots::default();
         let live_layer = cx.new(|_| crate::shared::overlay::LiveLayer::new(live_slots.clone()));
         let paths = std::sync::Arc::new(view::PathLookup::new(cwd.clone()));
+        let folder_default =
+            crate::features::workspaces::folder_permission_default(&cwd.to_string_lossy());
         let mut this = Self {
             cwd,
             backend: state::Backend::new(prompt),
@@ -551,9 +564,12 @@ impl SessionView {
             agents_panel: AgentsPanel::default(),
             agents_dock: agents::AgentsDockState::default(),
             mode: None,
-            default_mode: crate::shared::gentle_state::read_default_mode(
-                &pi_rpc::resolve_homes().config,
-            ),
+            default_mode: folder_default.or_else(|| {
+                crate::shared::gentle_state::read_default_mode(&pi_rpc::resolve_homes().config)
+            }),
+            folder_default,
+            folder_default_applied: false,
+            legacy_switch: None,
             _agents_ticker: Task::ready(()),
             job_output: agents::JobOutputView::default(),
             todo: state::TodoIsland::default(),

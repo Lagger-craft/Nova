@@ -4,17 +4,20 @@
 //! applications and web pages the launcher opens.
 //!
 //! This module is deterministic on purpose: no network, no clock, no
-//! filesystem, no processes. [`clock_note`] takes the instant and the local
-//! offset, the parsers take the bytes a caller already fetched, and
-//! [`music`] builds the player's argv, its socket requests and its texts; the
-//! app crate owns the HTTP calls, the spawns, the timeouts and the tool loop
-//! (see `crates/app/src/features/voice/turn.rs`).
+//! filesystem, no processes, except [`music_history`], whose functions read
+//! and rewrite the one JSONL path their caller hands them. [`clock_note`]
+//! takes the instant and the local offset, the parsers take the bytes a
+//! caller already fetched, and [`music`] builds the player's argv, its socket
+//! requests and its texts; the app crate owns the HTTP calls, the spawns, the
+//! timeouts and the tool loop (see
+//! `crates/app/src/features/voice/turn.rs`).
 
 use serde_json::{Value, json};
 
 pub mod duckduckgo;
 pub mod launcher;
 pub mod music;
+pub mod music_history;
 pub mod open_meteo;
 
 #[cfg(test)]

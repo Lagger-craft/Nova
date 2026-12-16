@@ -140,6 +140,7 @@ pub(super) enum SettingsPage {
     DevicesBrowser,
     IntegrationsMcp,
     IntegrationsMaestro,
+    IntegrationsLive2d,
     IntegrationsMusic,
     IntegrationsTower,
     RemoteAccess,
@@ -166,7 +167,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -188,6 +189,7 @@ impl SettingsPage {
         Self::DevicesBrowser,
         Self::IntegrationsMcp,
         Self::IntegrationsMaestro,
+        Self::IntegrationsLive2d,
         Self::IntegrationsMusic,
         Self::IntegrationsTower,
         Self::RemoteAccess,
@@ -351,6 +353,13 @@ impl SettingsPage {
                 "settings.nav.integrations.maestro",
                 "settings.nav.integrations.maestro.description",
                 "maestro ui testing flows",
+            ),
+            Self::IntegrationsLive2d => (
+                C::Integrations,
+                "settings-nav-integrations-live2d",
+                "settings.nav.integrations.live2d",
+                "settings.nav.integrations.live2d.description",
+                "langcore live2d avatar character vtuber shuangxian studio bridge",
             ),
             Self::IntegrationsMusic => (
                 C::Integrations,
@@ -862,6 +871,7 @@ mod tests {
             ("sign-ins", SettingsPage::ModelsProviders),
             ("mcp servers", SettingsPage::IntegrationsMcp),
             ("maestro", SettingsPage::IntegrationsMaestro),
+            ("langcore live2d", SettingsPage::IntegrationsLive2d),
             ("soundfont", SettingsPage::IntegrationsMusic),
             ("tower", SettingsPage::IntegrationsTower),
             ("terminal theme", SettingsPage::AppearanceTerminal),

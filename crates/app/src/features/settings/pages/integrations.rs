@@ -1,5 +1,5 @@
-//! Integrations' MCP servers and Maestro pages (Maestro with a way to the
-//! devices it tests on). Music and Tower are single sections.
+//! Integrations' MCP servers, Maestro and LangCore Live2D pages (Maestro with
+//! a way to the devices it tests on). Music and Tower are single sections.
 
 use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
@@ -11,6 +11,10 @@ use crate::shared::language;
 
 pub(super) fn mcp(view: &SettingsView, snapshot: &Snapshot, cx: &mut Context<SettingsView>) -> Div {
     view.mcp_section(snapshot, cx)
+}
+
+pub(super) fn live2d(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {
+    view.live2d_section(cx)
 }
 
 pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Div {

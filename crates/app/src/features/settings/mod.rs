@@ -29,6 +29,7 @@ mod interface;
 mod keyboard;
 mod language;
 mod layout;
+mod live2d;
 mod loading;
 mod maestro;
 mod mcp;
@@ -129,6 +130,8 @@ pub struct SettingsView {
     _setup: Subscription,
     /// UI testing (Maestro): what was found, the job running and its log.
     maestro: maestro::Maestro,
+    /// LangCore Live2D: Pi's registration, the bridge and the job running.
+    live2d: live2d::Live2d,
     /// MCP servers: the add form, the job running and its log.
     mcp: mcp::Mcp,
     /// Music (gentle-stream): what was found, the job running and its log.
@@ -321,6 +324,7 @@ impl SettingsView {
             setup,
             _setup: setup_sub,
             maestro: maestro::Maestro::default(),
+            live2d: live2d::Live2d::default(),
             mcp: mcp::Mcp::new(window, cx),
             music: music::Music::default(),
             tower: tower::Tower::default(),
@@ -358,6 +362,7 @@ impl SettingsView {
         // later (Models / Updates would otherwise wait forever).
         this.page_opened(this.page, cx);
         this.refresh_maestro(cx);
+        this.refresh_live2d(cx);
         this.refresh_music(cx);
         this.refresh_tower(cx);
         this.refresh_devices(cx);

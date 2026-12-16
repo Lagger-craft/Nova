@@ -11,6 +11,7 @@ pub mod devices;
 mod extras;
 mod fetch;
 mod gentle;
+pub mod live2d;
 pub mod maestro;
 pub mod music;
 mod probe;
@@ -275,6 +276,15 @@ pub struct Words {
     maestro_no_checksums: String,
     maestro_downloading: String,
     maestro_size_suffix: String,
+    live2d_install_shell_first: String,
+    live2d_shell_didnt_start: String,
+    live2d_no_server: String,
+    live2d_disconnecting: String,
+    live2d_using_studio: String,
+    live2d_studio_missing: String,
+    live2d_connecting: String,
+    live2d_done: String,
+    live2d_added_not_in_home: String,
     tower_no_package: String,
     tower_no_package_in: String,
     tower_already_there: String,
@@ -504,6 +514,15 @@ impl Words {
             maestro_no_checksums: text("setup.maestro.no_checksums"),
             maestro_downloading: text("setup.maestro.downloading"),
             maestro_size_suffix: text("setup.maestro.size_suffix"),
+            live2d_install_shell_first: text("setup.live2d.install_shell_first"),
+            live2d_shell_didnt_start: text("setup.live2d.shell_didnt_start"),
+            live2d_no_server: text("setup.live2d.no_server"),
+            live2d_disconnecting: text("setup.live2d.disconnecting"),
+            live2d_using_studio: text("setup.live2d.using_studio"),
+            live2d_studio_missing: text("setup.live2d.studio_missing"),
+            live2d_connecting: text("setup.live2d.connecting"),
+            live2d_done: text("setup.live2d.done"),
+            live2d_added_not_in_home: text("setup.live2d.added_not_in_home"),
             tower_no_package: text("setup.tower.no_package"),
             tower_no_package_in: text("setup.tower.no_package_in"),
             tower_already_there: text("setup.tower.already_there"),

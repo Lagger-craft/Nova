@@ -74,6 +74,7 @@ impl SettingsView {
                 snapshot.map(|s| page_.child(integrations::mcp(self, s, cx)))
             }
             SettingsPage::IntegrationsMaestro => Some(integrations::maestro(self, cx)),
+            SettingsPage::IntegrationsLive2d => Some(integrations::live2d(self, cx)),
             SettingsPage::IntegrationsMusic => Some(page_.child(self.music_section(cx))),
             SettingsPage::IntegrationsTower => Some(page_.child(self.tower_section(cx))),
             SettingsPage::RemoteAccess => Some(remote_access::render(self, cx)),

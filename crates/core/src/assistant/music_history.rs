@@ -1,6 +1,7 @@
 //! The assistant's own music history: a bounded JSONL file of every track it
 //! put, what happened to it and any explicit feedback, plus the compact
-//! Spanish taste note the model reads in later rounds.
+//! Spanish taste note the model reads in later rounds. A track recorded as
+//! `Played` or `Replaced` counts as played for the taste note and feedback.
 //!
 //! Unlike the rest of `assistant`, this module touches the filesystem: the
 //! caller hands it a path and [`load`], [`append`] and [`record_feedback`]
@@ -78,10 +79,10 @@ pub fn append(path: &Path, entry: &MusicEntry) -> std::io::Result<()> {
     write_entries(path, &entries)
 }
 
-/// Attach `feedback` to the best-matching recent Played entry: the last
-/// Played entry whose title matches `matcher`, or the last Played entry when
-/// `matcher` is `None`, blank or matches no title. Does nothing (and creates
-/// no file) when there is no Played entry to mark.
+/// Attach `feedback` to the best-matching recent played entry (`Played` or
+/// `Replaced`): the last such entry whose title matches `matcher`, or the last
+/// such entry when `matcher` is `None`, blank or matches no title. Does nothing
+/// (and creates no file) when there is no played entry to mark.
 pub fn record_feedback(
     path: &Path,
     matcher: Option<&str>,
@@ -90,14 +91,15 @@ pub fn record_feedback(
     let mut entries = load(path);
     let wanted = matcher.map(str::trim).filter(|title| !title.is_empty());
     let by_title = wanted.and_then(|title| {
-        entries
-            .iter()
-            .rposition(|entry| entry.outcome == Outcome::Played && entry.title.trim() == title)
+        entries.iter().rposition(|entry| {
+            matches!(entry.outcome, Outcome::Played | Outcome::Replaced)
+                && entry.title.trim() == title
+        })
     });
     let index = by_title.or_else(|| {
         entries
             .iter()
-            .rposition(|entry| entry.outcome == Outcome::Played)
+            .rposition(|entry| matches!(entry.outcome, Outcome::Played | Outcome::Replaced))
     });
     let Some(index) = index else {
         return Ok(());
@@ -107,15 +109,18 @@ pub fn record_feedback(
 }
 
 /// The compact Spanish taste block the model reads: the last ~10 played
-/// tracks with their feedback marks, and like/dislike tallies per
-/// artist-derived keyword. Empty history (or no played/fedback entries)
-/// yields an empty string.
+/// tracks (`Played` or `Replaced`) with their feedback marks, and like/dislike
+/// tallies per artist-derived keyword. Empty history (or no played/fedback
+/// entries) yields an empty string.
 pub fn taste_note(entries: &[MusicEntry]) -> String {
     let mut sections = Vec::new();
 
     let played: Vec<&MusicEntry> = entries
         .iter()
-        .filter(|entry| entry.outcome == Outcome::Played && !entry.title.trim().is_empty())
+        .filter(|entry| {
+            matches!(entry.outcome, Outcome::Played | Outcome::Replaced)
+                && !entry.title.trim().is_empty()
+        })
         .collect();
     if !played.is_empty() {
         let start = played.len().saturating_sub(RECENT_TRACKS);
@@ -202,10 +207,7 @@ fn write_entries(path: &Path, entries: &[MusicEntry]) -> std::io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("music-history");
-    let temp = dir.join(format!(
-        ".{stem}.{}-{nanos}-{seq}.tmp",
-        std::process::id()
-    ));
+    let temp = dir.join(format!(".{stem}.{}-{nanos}-{seq}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -281,7 +283,12 @@ mod tests {
             outcome: Outcome::Played,
             feedback: Some(Feedback::Liked),
         };
-        let bare = entry(1_797_186_660, "https://example.test/playlist", "", Outcome::Failed);
+        let bare = entry(
+            1_797_186_660,
+            "https://example.test/playlist",
+            "",
+            Outcome::Failed,
+        );
         append(&path, &full).unwrap();
         append(&path, &bare).unwrap();
 
@@ -396,13 +403,45 @@ mod tests {
 
         record_feedback(&path, Some("Unknown - Track"), Feedback::Liked).unwrap();
         let loaded = load(&path);
-        assert_eq!(loaded[1].feedback, Some(Feedback::Liked), "last Played, not the Stopped line");
+        assert_eq!(
+            loaded[1].feedback,
+            Some(Feedback::Liked),
+            "last Played, not the Stopped line"
+        );
         assert_eq!(loaded[0].feedback, None);
         assert_eq!(loaded[2].feedback, None);
 
         record_feedback(&path, None, Feedback::Disliked).unwrap();
         let loaded = load(&path);
         assert_eq!(loaded[1].feedback, Some(Feedback::Disliked));
+    }
+
+    #[test]
+    fn record_feedback_prefers_the_newest_played_or_replaced_entry() {
+        let dir = TestDir::new("feedback-replaced");
+        let path = dir.path().join("music.jsonl");
+        for e in [
+            entry(1, "q", "Artist - Older", Outcome::Played),
+            entry(2, "q", "Artist - Newer", Outcome::Replaced),
+            entry(3, "q", "Artist - Newer", Outcome::Stopped),
+        ] {
+            append(&path, &e).unwrap();
+        }
+
+        record_feedback(&path, None, Feedback::Disliked).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded[0].feedback, None);
+        assert_eq!(
+            loaded[1].feedback,
+            Some(Feedback::Disliked),
+            "last Played/Replaced, not the older Played or the Stopped line"
+        );
+        assert_eq!(loaded[2].feedback, None);
+
+        record_feedback(&path, Some("Artist - Newer"), Feedback::Liked).unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded[0].feedback, None);
+        assert_eq!(loaded[1].feedback, Some(Feedback::Liked));
     }
 
     #[test]
@@ -413,7 +452,10 @@ mod tests {
         record_feedback(&path, Some("Artist - Song"), Feedback::Liked).unwrap();
         record_feedback(&path, None, Feedback::Disliked).unwrap();
         assert_eq!(load(&path), Vec::<MusicEntry>::new());
-        assert!(!path.exists(), "feedback on nothing creates no history file");
+        assert!(
+            !path.exists(),
+            "feedback on nothing creates no history file"
+        );
 
         let failed = entry(1, "q", "", Outcome::Failed);
         append(&path, &failed).unwrap();
@@ -478,6 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn taste_note_counts_replaced_tracks_as_recently_played_and_in_artist_tallies() {
+        let entries = vec![
+            MusicEntry {
+                timestamp: 1,
+                source: "q".into(),
+                title: "Daft Punk - One More Time".into(),
+                outcome: Outcome::Played,
+                feedback: Some(Feedback::Liked),
+            },
+            MusicEntry {
+                timestamp: 2,
+                source: "q".into(),
+                title: "Daft Punk - Around the World".into(),
+                outcome: Outcome::Replaced,
+                feedback: Some(Feedback::Disliked),
+            },
+        ];
+        assert_eq!(
+            taste_note(&entries),
+            "Música reciente que puse (de la más vieja a la más reciente):\n\
+             - Daft Punk - One More Time (me gusta)\n\
+             - Daft Punk - Around the World (no me gusta)\n\
+             Gustos por artista (según el título antes de « - »):\n\
+             - daft punk: 1 me gusta, 1 no me gusta"
+        );
+    }
+
+    #[test]
     fn taste_note_is_empty_for_an_empty_history() {
         assert_eq!(taste_note(&[]), "");
         let failed = entry(1, "q", "", Outcome::Failed);
@@ -491,14 +561,7 @@ mod tests {
     #[test]
     fn taste_note_keeps_only_the_ten_most_recent_played_tracks() {
         let entries: Vec<MusicEntry> = (0..12)
-            .map(|i| {
-                entry(
-                    i,
-                    "q",
-                    &format!("Artist - Track {i}"),
-                    Outcome::Played,
-                )
-            })
+            .map(|i| entry(i, "q", &format!("Artist - Track {i}"), Outcome::Played))
             .collect();
         let note = taste_note(&entries);
         assert!(!note.contains("Track 0\n"));

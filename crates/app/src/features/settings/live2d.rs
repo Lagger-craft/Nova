@@ -11,7 +11,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::layout::{Tone, actions, note, row, section_described};
+use super::layout::{Tone, actions, note, row, section_described, setting, switch};
 use super::{SettingsEvent, SettingsView};
 use crate::features::setup::Words;
 use crate::features::setup::live2d::{self, DevServerStatus, Live2dStatus};
@@ -30,6 +30,8 @@ pub(super) struct Live2d {
     log: Vec<String>,
     /// The last test or job result: text and whether it went well.
     note: Option<(String, bool)>,
+    /// Whether session state is mirrored to the studio bridge (off by default).
+    mirror: bool,
     task: Option<Task<()>>,
 }
 
@@ -55,6 +57,7 @@ impl SettingsView {
     /// Look at the machine again (Pi's `mcp.json`, the studio folder and the
     /// bridge's status endpoint).
     pub(super) fn refresh_live2d(&mut self, cx: &mut Context<Self>) {
+        self.live2d.mirror = live2d::mirror_enabled();
         self.live2d.task = Some(cx.spawn(async move |this, cx| {
             let status = cx
                 .background_executor()
@@ -128,6 +131,24 @@ impl SettingsView {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    fn set_live2d_mirror(&mut self, on: bool, cx: &mut Context<Self>) {
+        match live2d::set_mirror_enabled(on) {
+            Ok(()) => {
+                self.live2d.mirror = on;
+                self.live2d.note = None;
+            }
+            Err(error) => {
+                self.live2d.mirror = live2d::mirror_enabled();
+                let message = format!(
+                    "{} {error}",
+                    language::text(cx, "settings.integrations.live2d.mirror_save_failed")
+                );
+                self.live2d.note = Some((message, false));
+            }
+        }
         cx.notify();
     }
 
@@ -281,6 +302,15 @@ impl SettingsView {
             .child(row(
                 language::text(cx, "settings.integrations.live2d.dev_server"),
                 dev_server,
+            ))
+            .child(setting(
+                language::text(cx, "settings.integrations.live2d.mirror_state"),
+                Some(language::text(cx, "settings.integrations.live2d.mirror_state_hint").into()),
+                switch(
+                    "live2d-mirror-state",
+                    self.live2d.mirror,
+                    cx.listener(|this, on: &bool, _, cx| this.set_live2d_mirror(*on, cx)),
+                ),
             ))
             .child(
                 actions()

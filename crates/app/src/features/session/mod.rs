@@ -408,6 +408,12 @@ pub(crate) fn voice_session_by_id(id: u64) -> Option<Entity<SessionView>> {
 
 impl EventEmitter<SessionEvent> for SessionView {}
 
+impl Drop for SessionView {
+    fn drop(&mut self) {
+        crate::features::setup::live2d::session_closed();
+    }
+}
+
 /// Where a skill comes from, as the `/` menu and the palette word it:
 /// the package spec or folder with its scope, the package a launch option
 /// loaded it from, or an unknown source.

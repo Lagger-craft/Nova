@@ -16,6 +16,7 @@ use super::{SessionEvent, SessionView, view};
 use crate::features::browser::CanvasNotice;
 use crate::features::genui::{DiagramEvent, Surface, TemplatesEvent, TemplatesView};
 use crate::features::git;
+use crate::features::setup::live2d;
 use crate::shared::language;
 use gentle_core::tools;
 use gentle_core::transcript::{self, NoticeLevel};
@@ -83,6 +84,7 @@ impl SessionView {
                 self.backend.stderr.push_back(line);
             }
             Incoming::Exited(code) => {
+                live2d::session_closed();
                 self.backend.status = BackendStatus::Exited(code);
                 self.usage.compacting = false;
                 self.transcript.interrupt();
@@ -96,6 +98,7 @@ impl SessionView {
     }
 
     fn handle_event(&mut self, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        live2d::observe_event(event);
         let answering = self.transcript.streaming_item();
         let effects = self.transcript.apply(event);
         if let Some(ix) = answering

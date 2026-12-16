@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// The MCP server's name, so its tools are `mcp__langcore-live2d__…`.
 pub const SERVER: &str = "langcore-live2d";
@@ -21,6 +22,9 @@ pub const STUDIO_FOLDER: &str = "Projects/langcore-live2d-studio";
 pub const DEV_SERVER_STATE_FILE: &str = "live2d-dev-server.json";
 /// The dev server's output log, beside the state file.
 pub const DEV_SERVER_LOG_FILE: &str = "live2d-dev-server.log";
+/// The app settings key that enables mirroring agent session state (off when
+/// absent, false or unreadable).
+pub const MIRROR_SETTINGS_KEY: &str = "live2dMirrorSessionState";
 /// The description the agent's `mcp list` shows for this server.
 pub const DESCRIPTION: &str = "LangCore Live2D Studio avatar: link the assistant to a Live2D character \
 (switch characters, set expressions and state, and perform clips) through the studio's Agent \
@@ -132,6 +136,79 @@ pub fn parse_dev_server_state(text: &str) -> Option<DevServerState> {
 /// `GET <bridge>/api/agent/status`.
 pub fn status_url(bridge_url: &str) -> String {
     format!("{}/api/agent/status", bridge_base(bridge_url))
+}
+
+/// `POST <bridge>/api/agent/state`.
+pub fn state_url(bridge_url: &str) -> String {
+    format!("{}/api/agent/state", bridge_base(bridge_url))
+}
+
+/// What the avatar is doing, as the studio's Agent Driver bridge names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarState {
+    Idle,
+    Thinking,
+    Speaking,
+}
+
+impl AvatarState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Thinking => "thinking",
+            Self::Speaking => "speaking",
+        }
+    }
+}
+
+/// The JSON body for `POST /api/agent/state`.
+pub fn state_body(state: AvatarState) -> Value {
+    json!({"state": state.as_str()})
+}
+
+/// The avatar state an RPC event asks for, or `None` when the event does not
+/// change it. Conservative: unknown updates keep the previous state, a turn
+/// settles to idle and assistant text streaming speaks.
+pub fn avatar_state_for_rpc_event(
+    kind: &str,
+    assistant_event: Option<&str>,
+    message_role: Option<&str>,
+    stop_reason: Option<&str>,
+) -> Option<AvatarState> {
+    match kind {
+        "agent_start" => Some(AvatarState::Thinking),
+        "message_update" => match assistant_event {
+            Some(
+                "thinking_start" | "thinking_delta" | "thinking_end" | "toolcall_start"
+                | "toolcall_delta" | "toolcall_end",
+            ) => Some(AvatarState::Thinking),
+            Some("text_start" | "text_delta" | "text_end") => Some(AvatarState::Speaking),
+            _ => None,
+        },
+        "tool_execution_start" => Some(AvatarState::Thinking),
+        "message_end" if message_role == Some("assistant") => match stop_reason {
+            Some("toolUse") => Some(AvatarState::Thinking),
+            Some("stop" | "error" | "aborted") => Some(AvatarState::Idle),
+            _ => None,
+        },
+        "agent_settled" => Some(AvatarState::Idle),
+        _ => None,
+    }
+}
+
+/// Whether the persisted app settings JSON enables mirroring: only a literal
+/// `true` under [`MIRROR_SETTINGS_KEY`] does; absent, invalid or any other
+/// value is off.
+pub fn parse_mirror_enabled(settings_json: &str) -> bool {
+    serde_json::from_str::<Value>(settings_json)
+        .ok()
+        .and_then(|value| value.get(MIRROR_SETTINGS_KEY).and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// The settings value written under [`MIRROR_SETTINGS_KEY`].
+pub fn encode_mirror_enabled(enabled: bool) -> Value {
+    Value::Bool(enabled)
 }
 
 /// One client connected to the bridge (the studio page or the desktop pet),
@@ -358,5 +435,107 @@ mod tests {
         assert_eq!(status.state, "idle");
         assert!(status.clients.is_empty());
         assert!(parse_status("<html>not json</html>").is_err());
+    }
+
+    #[test]
+    fn the_state_post_url_and_body_match_the_bridge_protocol() {
+        assert_eq!(
+            state_url("http://127.0.0.1:5173/"),
+            "http://127.0.0.1:5173/api/agent/state"
+        );
+        assert_eq!(
+            state_url("http://127.0.0.1:5173"),
+            "http://127.0.0.1:5173/api/agent/state"
+        );
+        assert_eq!(AvatarState::Idle.as_str(), "idle");
+        assert_eq!(AvatarState::Thinking.as_str(), "thinking");
+        assert_eq!(AvatarState::Speaking.as_str(), "speaking");
+        assert_eq!(
+            state_body(AvatarState::Idle),
+            serde_json::json!({"state": "idle"})
+        );
+        assert_eq!(
+            state_body(AvatarState::Thinking),
+            serde_json::json!({"state": "thinking"})
+        );
+        assert_eq!(
+            state_body(AvatarState::Speaking),
+            serde_json::json!({"state": "speaking"})
+        );
+    }
+
+    #[test]
+    fn session_events_map_conservatively_to_thinking_speaking_and_idle() {
+        use AvatarState::{Idle, Speaking, Thinking};
+        let map =
+            |kind, assistant, role, stop| avatar_state_for_rpc_event(kind, assistant, role, stop);
+        assert_eq!(map("agent_start", None, None, None), Some(Thinking));
+        for update in ["thinking_start", "thinking_delta", "thinking_end"] {
+            assert_eq!(
+                map("message_update", Some(update), None, None),
+                Some(Thinking)
+            );
+        }
+        for update in ["text_start", "text_delta", "text_end"] {
+            assert_eq!(
+                map("message_update", Some(update), None, None),
+                Some(Speaking)
+            );
+        }
+        for update in ["toolcall_start", "toolcall_delta", "toolcall_end"] {
+            assert_eq!(
+                map("message_update", Some(update), None, None),
+                Some(Thinking)
+            );
+        }
+        assert_eq!(
+            map("message_update", Some("unknown_update"), None, None),
+            None
+        );
+        assert_eq!(
+            map("tool_execution_start", None, None, None),
+            Some(Thinking)
+        );
+        assert_eq!(
+            map("message_end", None, Some("assistant"), Some("stop")),
+            Some(Idle)
+        );
+        assert_eq!(
+            map("message_end", None, Some("assistant"), Some("error")),
+            Some(Idle)
+        );
+        assert_eq!(
+            map("message_end", None, Some("assistant"), Some("aborted")),
+            Some(Idle)
+        );
+        assert_eq!(
+            map("message_end", None, Some("assistant"), Some("toolUse")),
+            Some(Thinking)
+        );
+        assert_eq!(
+            map("message_end", None, Some("assistant"), None),
+            None,
+            "an unknown stop reason keeps the previous state"
+        );
+        assert_eq!(map("message_end", None, Some("user"), None), None);
+        assert_eq!(map("agent_settled", None, None, None), Some(Idle));
+        assert_eq!(map("message_start", None, None, None), None);
+        assert_eq!(map("something_else", None, None, None), None);
+    }
+
+    #[test]
+    fn the_mirroring_toggle_defaults_off_and_only_a_literal_true_enables_it() {
+        assert!(!parse_mirror_enabled("{}"));
+        assert!(!parse_mirror_enabled("not json"));
+        assert!(!parse_mirror_enabled(
+            r#"{"live2dMirrorSessionState":false}"#
+        ));
+        assert!(!parse_mirror_enabled(
+            r#"{"live2dMirrorSessionState":"true"}"#
+        ));
+        assert!(!parse_mirror_enabled(r#"{"live2dMirrorSessionState":1}"#));
+        assert!(parse_mirror_enabled(r#"{"live2dMirrorSessionState":true}"#));
+        assert_eq!(encode_mirror_enabled(true), serde_json::json!(true));
+        assert_eq!(encode_mirror_enabled(false), serde_json::json!(false));
     }
 }

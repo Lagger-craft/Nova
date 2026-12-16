@@ -428,6 +428,7 @@ impl SessionView {
         let BackendStatus::Ready(link) = &self.backend.status else {
             return false;
         };
+        crate::features::setup::live2d::session_closed();
         link.shutdown(Duration::from_secs(3));
         true
     }

@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gentle_core::live2d::{
-    BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerState, SERVER, dev_server,
-    dev_server_log_path, dev_server_state_path, encode_dev_server_state, mcp_add_argv,
-    parse_dev_server_state, parse_status, status_url, studio_folder,
+    AvatarState, BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerState,
+    MIRROR_SETTINGS_KEY, SERVER, avatar_state_for_rpc_event, dev_server, dev_server_log_path,
+    dev_server_state_path, encode_dev_server_state, encode_mirror_enabled, mcp_add_argv,
+    parse_dev_server_state, parse_mirror_enabled, parse_status, state_body, state_url, status_url,
+    studio_folder,
 };
 use serde_json::Value;
 
@@ -22,6 +24,8 @@ use crate::features::backend;
 
 /// How long the bridge has to answer a status check.
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the bridge has to accept a mirrored session state.
+const STATE_TIMEOUT: Duration = Duration::from_millis(800);
 /// How often the health check asks the bridge while the dev server starts.
 const HEALTH_POLL: Duration = Duration::from_millis(250);
 
@@ -31,6 +35,9 @@ static SPAWNED: Mutex<Option<Child>> = Mutex::new(None);
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
 /// Why the last launch failed, until the next launch, stop or live bridge.
 static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+/// The last session state the mirror considered, so repeated streaming deltas
+/// do not re-check the files or re-post.
+static MIRROR_GATE: Mutex<MirrorGate> = Mutex::new(MirrorGate { last: None });
 
 /// Pi's global `mcp.json` has an enabled `langcore-live2d` server.
 pub fn registered(mcp_json: &str) -> bool {
@@ -262,6 +269,142 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
         Ok(())
     } else {
         Err(words.live2d_added_not_in_home.clone())
+    }
+}
+
+// ── Session-state mirroring ───────────────────────────────────────────────
+
+/// The last avatar state the mirror saw; it only resets when the setting changes.
+#[derive(Debug, Default)]
+struct MirrorGate {
+    last: Option<AvatarState>,
+}
+
+impl MirrorGate {
+    fn changed(&mut self, state: AvatarState) -> bool {
+        if self.last == Some(state) {
+            false
+        } else {
+            self.last = Some(state);
+            true
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
+/// The integration is enabled for mirroring when the toggle is on and the
+/// `langcore-live2d` MCP server is registered with Pi. Bridge reachability is
+/// checked in the background before posting.
+fn should_mirror(toggle_on: bool, registered: bool) -> bool {
+    toggle_on && registered
+}
+
+/// Whether the user enabled session-state mirroring in the app's own settings
+/// (`<app data dir>/settings.json`, default off).
+pub fn mirror_enabled() -> bool {
+    crate::shared::themes::store_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| parse_mirror_enabled(&text))
+}
+
+/// Saves the mirroring toggle in the app's own settings file and forgets the
+/// last mirrored state so the next session event is considered afresh.
+pub fn set_mirror_enabled(enabled: bool) -> std::io::Result<()> {
+    let path = crate::shared::themes::store_path().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "this system has no app data folder",
+        )
+    })?;
+    crate::shared::themes::write_key(&path, MIRROR_SETTINGS_KEY, encode_mirror_enabled(enabled))?;
+    MIRROR_GATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
+    Ok(())
+}
+
+/// Mirrors one backend RPC event when it changes the avatar state. Cheap for
+/// the many streaming deltas that keep the same state.
+pub fn observe_event(event: &Value) {
+    let kind = event["type"].as_str().unwrap_or_default();
+    let assistant = event["assistantMessageEvent"]["type"].as_str();
+    let role = event["message"]["role"].as_str();
+    let stop = event["message"]["stopReason"].as_str();
+    if let Some(state) = avatar_state_for_rpc_event(kind, assistant, role, stop) {
+        mirror(state);
+    }
+}
+
+/// A session closed, its backend exited or the app quit: the avatar rests.
+pub fn session_closed() {
+    mirror(AvatarState::Idle);
+}
+
+/// Fire-and-forget state mirroring: never blocks or fails a session. Failures
+/// are logged only.
+pub fn mirror(state: AvatarState) {
+    if cfg!(test) {
+        return;
+    }
+    let mut gate = MIRROR_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !gate.changed(state) {
+        return;
+    }
+    let send = should_mirror(
+        mirror_enabled(),
+        is_registered(&pi_rpc::resolve_homes().agent),
+    );
+    drop(gate);
+    if !send {
+        return;
+    }
+    if let Err(error) = std::thread::Builder::new()
+        .name("nova-live2d-state".into())
+        .spawn(move || post_state(state))
+    {
+        eprintln!("nova: couldn't start the live2d state mirror: {error}");
+    }
+}
+
+fn post_state(state: AvatarState) {
+    if fetch_bridge(DEFAULT_BRIDGE_URL).is_none() {
+        eprintln!(
+            "nova: live2d bridge isn't reachable; skipping avatar state {}",
+            state.as_str()
+        );
+        return;
+    }
+    let agent: ureq::Agent = crate::shared::http::config()
+        .http_status_as_error(false)
+        .timeout_global(Some(STATE_TIMEOUT))
+        .build()
+        .into();
+    let body = serde_json::to_string(&state_body(state)).unwrap_or_default();
+    let result = agent
+        .post(&state_url(DEFAULT_BRIDGE_URL))
+        .content_type("application/json")
+        .send(body);
+    match result {
+        Ok(mut response) => {
+            let code = response.status().as_u16();
+            let _ = response.body_mut().read_to_string();
+            if !(200..300).contains(&code) {
+                eprintln!(
+                    "nova: live2d bridge state {} answered HTTP {code}",
+                    state.as_str()
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!(
+                "nova: live2d bridge state {} failed: {error}",
+                state.as_str()
+            );
+        }
     }
 }
 
@@ -681,5 +824,24 @@ mod tests {
 
         assert_eq!(bridge_answer(500, payload), None);
         assert_eq!(bridge_answer(200, "<html>not json</html>"), None);
+    }
+
+    #[test]
+    fn mirroring_requires_the_toggle_and_registration_and_dedupes_states() {
+        use gentle_core::live2d::AvatarState::{Idle, Speaking, Thinking};
+        assert!(!should_mirror(false, true));
+        assert!(!should_mirror(true, false));
+        assert!(!should_mirror(false, false));
+        assert!(should_mirror(true, true));
+
+        let mut gate = MirrorGate::default();
+        assert!(gate.changed(Thinking));
+        assert!(!gate.changed(Thinking));
+        assert!(gate.changed(Speaking));
+        assert!(!gate.changed(Speaking));
+        assert!(gate.changed(Idle));
+        assert!(!gate.changed(Idle));
+        gate.reset();
+        assert!(gate.changed(Idle), "a reset lets the next state be sent");
     }
 }

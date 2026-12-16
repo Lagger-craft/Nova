@@ -1,0 +1,41 @@
+# LangCore Live2D avatar: give the assistant an animated body
+
+Connects Nova's assistant to `~/Projects/langcore-live2d-studio` so its agent
+sessions drive a Live2D character (Shuangxian, a vtuber-style avatar): the
+studio runs its dev server with an Agent Driver HTTP bridge, an MCP stdio
+server (`npm run mcp:agent`) exposes `avatar_*` tools to the agent, and Nova
+manages the whole thing like the Maestro integration.
+
+Phase 1 (done outside this repo, no Nova code): pack installed in the studio
+(`src/characters/shuangxian/pack.json` + `public/characters/shuangxian/` with
+rig part srcs rewritten to `./characters/shuangxian/parts/*.png`), dev server
+pinned to `http://127.0.0.1:5173` (`--strictPort`), MCP registered with
+`gentle-shell mcp add langcore-live2d --env AGENT_DRIVER_URL=http://127.0.0.1:5173
+-- node <studio>/scripts/agent-mcp-server.mjs`; bridge verified via HTTP
+(perform started→done) and a stdio JSON-RPC probe (tools/list + avatar_set_state
++ avatar_perform all ok).
+
+## Specs
+
+- **S1** (link request): "Se puede vincular con el proyecto de langcore-live2d-studio, esta en la carpeta ~/Projects/langcore-live2d-studio"
+- **S2** (bridge): "La idea es ocupar el npm run mcp:agent para poder conectarlo con la asistente Nova, Asi le damos una animacion y un \"cuerpo\""
+- **S3** (character): "Como personaje vtuber o pj podriamos utilizar el siguiente: https://github.com/zhangsan-feng/shuangxian-live2d"
+- **S4** (phase order, user choice): "Fase 1 y luego Fase 2" — first connect and test, then plan the Nova integration (Settings section, automatic session state) as a feature document.
+
+## Tasks
+
+| ID | Specs | Route | Commit |
+| --- | --- | --- | --- |
+| T1 | S2 | worker: pure config/arg-builder in `gentle-core` — resolve the studio folder, build the `gentle-shell mcp add langcore-live2d --env AGENT_DRIVER_URL=<url> -- node <studio>/scripts/agent-mcp-server.mjs` command and the dev-server launch args (`--port 5173 --strictPort`); tests with temp dirs | 02518aa1 |
+| T2 | S2, S1 | worker: Settings › Integrations section (mirror `features/settings/maestro.rs`): install (register MCP via `gentle-shell mcp add`), `status` (bridge `GET /api/agent/status` reachable + server in Pi's mcp.json), `test_connection` (parse status JSON: clients, characterId), `disconnect` (`gentle-shell mcp remove`); both locale files + docs/integrations.md | 45b8f24d |
+| T3 | S2, S1 | worker: setup/lifecycle — launch the studio dev server (pinned port, strictPort) when integrating, detect it already running, health check with the 2-minute first-run deadline if node was just provisioned; log file under the app's data dir | 1a9db9ab |
+| T4 | S2 | worker: session-state mirroring (optional, gated behind the integration being enabled) — on session events (thinking while the agent works, speaking while a reply streams) call the bridge `POST /api/agent/state`; never block or fail the session on bridge errors | d5523cf3 |
+
+## Log
+
+- **L1** (verbatim request): "Se puede vincular con el proyecto de langcore-live2d-studio, esta en la carpeta ~/Projects/langcore-live2d-studio. La idea es ocupar el npm run mcp:agent para poder conectarlo con la asistente Nova, Asi le damos una animacion y un \"cuerpo\". Como personaje vtuber o pj podriamos utilizar el siguiente: https://github.com/zhangsan-feng/shuangxian-live2d"
+- **L2** (user choice): "Fase 1 y luego Fase 2" — "Primero conecto y pruebo; si funciona bien, planifico la integración en Nova (Settings, estado automático) como feature document."
+- **L3** (Phase 1 evidence, no Nova code): shuangxian pack installed in the studio project; dev server pinned to 5173 (5179/5180 port drift fixed by killing a leftover instance and using `--strictPort`); the remote pack's `assetBase: "."` and bare `parts/*.png` rig srcs fail locally — local convention is `assetBase: "./characters/<id>"` and rig srcs `./characters/<id>/parts/*.png` (see `src/characters/registry.ts`, `public/characters/seria/`); MCP registered globally (`gentle-shell mcp list`: connected, 5 tools) and verified with a stdio JSON-RPC probe; character switch persists via `POST /api/agent/state` with `characterId`.
+- **L4** (user request): "Implementa la fase 2 y hagamos las prueas para poder compilarlo con la app de Nova y asi abrirlo desde el app lauyncher" — implement Phase 2, verify, build Nova, and launch it from the app launcher.
+- **L5** (T4 surface expansion): the writer asked to add `crates/app/src/features/session/{events.rs,lifecycle.rs,mod.rs}` to the allowed edit surfaces; approved by the parent as a technical routing decision (session transitions are only observable there).
+- **L6** (slice note): the branch accumulated >400 authored changed lines across work-unit commits (T1–T4, ~8.7k lines on `live2d-avatar` since `origin/nova-core`, including pre-existing stacked commits from `assistant-music-memory`); delivery shape (chained PRs) is decided at publishing time, not by this doc.

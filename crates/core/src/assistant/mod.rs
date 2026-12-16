@@ -63,6 +63,12 @@ const MONTHS: [&str; 12] = [
 ];
 const CLOCK_RULE: &str =
     "Responde las preguntas sobre la fecha o la hora con este dato; no las inventes.";
+/// Music guidance appended only when the history has something to remember: how
+/// to self-pick on open-ended requests and when to record explicit taste.
+const MUSIC_GUIDANCE: &str = "Cuando el usuario pida música sin nombrar un género, un artista ni una \
+canción, elige tú la pista: que sea diferente de lo que pusiste recientemente, prefiriendo lo que le gustó \
+y evitando lo que recibió una valoración negativa, y dile qué elegiste. Cuando exprese que le gusta o no \
+le gusta la canción actual o la última que pusiste, llama a music_feedback.";
 
 /// The `tools` array of a request, in the wire shape both dialects of
 /// `gentle_core::llm` serialize today, so the model knows what it can call:
@@ -106,13 +112,14 @@ pub fn tool_specs() -> Vec<Value> {
 
 /// The names [`tool_specs`] offers, for a caller that has to tell a known
 /// tool from a hallucinated one.
-pub fn tool_names() -> [&'static str; 9] {
+pub fn tool_names() -> [&'static str; 10] {
     let [
         play_music,
         play_playlist,
         music_stop,
         music_next,
         music_volume,
+        music_feedback,
     ] = music::TOOL_NAMES;
     let [open_app, open_url] = launcher::TOOL_NAMES;
     [
@@ -123,6 +130,7 @@ pub fn tool_names() -> [&'static str; 9] {
         music_stop,
         music_next,
         music_volume,
+        music_feedback,
         open_app,
         open_url,
     ]
@@ -146,14 +154,24 @@ pub fn clock_note(unix_secs: i64, offset_secs: i64) -> String {
 }
 
 /// The configured personality with the clock block appended, so every round
-/// carries the date and time without spending a tool call on them.
-pub fn system_prompt_with_clock(base: &str, note: &str) -> String {
+/// carries the date and time without spending a tool call on them. A non-empty
+/// taste note is appended as its own section followed by the music guidance;
+/// no note (empty history) leaves the prompt byte-identical to the clock-only
+/// one.
+pub fn system_prompt_with_clock(base: &str, note: &str, taste: Option<&str>) -> String {
     let base = base.trim_end();
-    if note.is_empty() {
+    let mut prompt = if note.is_empty() {
         base.to_owned()
     } else {
         format!("{base}\n\n{note}")
+    };
+    if let Some(taste) = taste.map(str::trim).filter(|taste| !taste.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(taste);
+        prompt.push_str("\n\n");
+        prompt.push_str(MUSIC_GUIDANCE);
     }
+    prompt
 }
 
 /// [`ENV_WEATHER_CITY`] from the process environment.

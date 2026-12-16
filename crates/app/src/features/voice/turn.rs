@@ -1,11 +1,12 @@
 //! Streaming LLM transport for T7: send a core `Request` with ureq and feed
 //! the response bytes into the incremental SSE parser in `gentle_core::llm`.
 //! [`round`] adds the shared, compacted session history, the configured
-//! system prompt with the current date and time, and the tools the model may
-//! call (`get_weather`, `web_search`, `play_music`, `play_playlist`,
-//! `music_stop`, `music_next`, `music_volume`, `open_app`, `open_url`); their
-//! effects happen here, in a bounded loop, and the pure parsing and the texts
-//! live in `gentle_core::assistant`.
+//! system prompt with the current date, time and the music taste note, and the
+//! tools the model may call (`get_weather`, `web_search`, `play_music`,
+//! `play_playlist`, `music_stop`, `music_next`, `music_volume`,
+//! `music_feedback`, `open_app`, `open_url`); their effects happen here, in a
+//! bounded loop, and the pure parsing and the texts live in
+//! `gentle_core::assistant`.
 
 use std::fmt;
 use std::io::Read as _;
@@ -14,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gentle_core::assistant::{self, duckduckgo, launcher, music, open_meteo};
+use gentle_core::assistant::{self, duckduckgo, launcher, music, music_history, open_meteo};
 use gentle_core::llm::{
     ApiStyle, Config, LlmError, Message, ProviderConfig, Request, SseParser, StreamEvent, ToolCall,
     build_request,
@@ -43,6 +44,9 @@ const MUSIC_TIMEOUT: Duration = Duration::from_millis(music::TIMEOUT_MS);
 /// How often a play call looks again for the title of what it started: mpv
 /// names a search's track a second or two after the spawn.
 const MUSIC_POLL: Duration = Duration::from_millis(100);
+/// The file the assistant's music history lives in, inside the app data dir
+/// (`<data dir>/nova/`, next to `login-path.json`).
+const MUSIC_HISTORY_FILE: &str = "assistant-music-history.jsonl";
 
 /// Why one LLM turn did not produce a complete reply.
 #[derive(Debug)]
@@ -168,10 +172,15 @@ pub fn round(
     transcript: &str,
     config_path: &Path,
 ) -> Result<String, TurnError> {
+    let history = music_history_path();
     let tools = AssistantTools::from_env();
-    round_with(session_text, transcript, config_path, &|name, arguments| {
-        tools.run(name, arguments)
-    })
+    round_with(
+        session_text,
+        transcript,
+        config_path,
+        history.as_deref(),
+        &|name, arguments| tools.run(name, arguments),
+    )
 }
 
 /// [`round`] with the tool executor injected, so the loop that drives tool
@@ -183,6 +192,7 @@ pub fn round_with<F>(
     session_text: &str,
     transcript: &str,
     config_path: &Path,
+    history_path: Option<&Path>,
     execute: &F,
 ) -> Result<String, TurnError>
 where
@@ -191,7 +201,14 @@ where
     let config = Config::load(config_path).map_err(TurnError::Config)?;
     let mut messages = context_messages(session_text);
     messages.push(Message::User(transcript.to_owned()));
-    let system = assistant::system_prompt_with_clock(config.system_prompt(), &clock_note_now());
+    let taste = history_path
+        .map(|path| music_history::taste_note(&music_history::load(path)))
+        .filter(|note| !note.is_empty());
+    let system = assistant::system_prompt_with_clock(
+        config.system_prompt(),
+        &clock_note_now(),
+        taste.as_deref(),
+    );
     let fallback = config
         .fallback_provider
         .as_deref()
@@ -232,11 +249,16 @@ where
 /// The clock block every round carries: the instant plus the local offset the
 /// app already probes (and caches) for its usage charts.
 fn clock_note_now() -> String {
-    let seconds = std::time::SystemTime::now()
+    assistant::clock_note(unix_now(), crate::features::usage::local_offset_secs())
+}
+
+/// Current Unix seconds, the convention the clock note and the music history
+/// entries share.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or_default();
-    assistant::clock_note(seconds, crate::features::usage::local_offset_secs())
+        .unwrap_or_default()
 }
 
 /// Send the conversation, run what the model asks for, and repeat: one model
@@ -424,13 +446,14 @@ struct Player {
 }
 
 /// The music tools' state: the socket of the one shared player, the configured
-/// playlist and the programs they need.
+/// playlist, the programs they need and the persistent history file.
 struct Music {
     socket: PathBuf,
     playlist: Option<String>,
     player: Option<PathBuf>,
     downloader: Option<PathBuf>,
     io: Player,
+    history: Option<PathBuf>,
 }
 
 /// One music tool call's clock: the whole call, not each request, so a dead
@@ -459,35 +482,67 @@ impl Music {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
             },
+            history: music_history_path(),
+        }
+    }
+
+    /// Append one outcome to the history file. A write that fails is logged on
+    /// stderr and never turns a music tool's answer into an error.
+    fn record(&self, source: &str, title: Option<&str>, outcome: music_history::Outcome) {
+        let Some(path) = self.history.as_deref() else {
+            return;
+        };
+        let entry = music_history::MusicEntry {
+            timestamp: unix_now(),
+            source: source.to_owned(),
+            title: title.unwrap_or_default().to_owned(),
+            outcome,
+            feedback: None,
+        };
+        if let Err(error) = music_history::append(path, &entry) {
+            eprintln!(
+                "nova: no pude guardar el historial de música en {}: {error}",
+                path.display()
+            );
         }
     }
 
     fn play_search(&self, arguments: &Value) -> String {
+        let query = assistant::search_query(arguments);
         if self.player.is_none() {
+            if let Some(query) = query.as_deref() {
+                self.record(query, None, music_history::Outcome::Failed);
+            }
             return music::player_missing();
         }
-        let Some(query) = assistant::search_query(arguments) else {
+        let Some(query) = query else {
             return music::missing_query();
         };
         if self.downloader.is_none() {
+            self.record(&query, None, music_history::Outcome::Failed);
             return music::downloader_missing();
         }
-        self.play(&music::search_media(&query), &format!("«{query}»"))
+        self.play(&music::search_media(&query), &format!("«{query}»"), &query)
     }
 
     fn play_playlist(&self) -> String {
         if self.player.is_none() {
+            if let Some(url) = self.playlist.as_deref() {
+                self.record(url, None, music_history::Outcome::Failed);
+            }
             return music::player_missing();
         }
         let Some(url) = self.playlist.as_deref() else {
             return music::playlist_not_configured();
         };
-        self.play(&music::playlist_media(url), "tu playlist")
+        let media = music::playlist_media(url);
+        self.play(&media, "tu playlist", &media)
     }
 
     /// The one shared player: replace what it plays when it answers, start one
-    /// when nothing is listening on the socket.
-    fn play(&self, media: &str, source: &str) -> String {
+    /// when nothing is listening on the socket. Every outcome is recorded in
+    /// the history; a failed append never fails the tool call.
+    fn play(&self, media: &str, source: &str, history_source: &str) -> String {
         let deadline = Deadline::new();
         let current = match self.ask(&deadline, 1, &music::path_request(1)) {
             Ok(Answer::Done(data)) => Some(music::data_text(data.as_ref())),
@@ -495,10 +550,13 @@ impl Music {
             Ok(Answer::Failed(_)) => Some(None),
             Err(ExchangeError::Dead(_)) => None,
             // A player that hangs is not a player to start beside itself.
-            Err(ExchangeError::Timeout) => return music::timeout(),
+            Err(ExchangeError::Timeout) => {
+                self.record(history_source, None, music_history::Outcome::Failed);
+                return music::timeout();
+            }
         };
         let Some(current) = current else {
-            return self.start(media, source, &deadline);
+            return self.start(media, source, history_source, &deadline);
         };
         // What is already playing is what was asked for: leave it alone.
         if current.as_deref() == Some(media) {
@@ -508,36 +566,65 @@ impl Music {
         let before = self.title(&deadline, 2);
         let request = music::loadfile_request(3, media, music::LoadMode::Replace);
         match self.ask(&deadline, 3, &request) {
-            Ok(Answer::Done(_)) => self.started(before.as_deref(), source, &deadline, 4),
-            Ok(Answer::Failed(detail)) => music::failed(&detail),
-            Err(ExchangeError::Timeout) => music::timeout(),
+            Ok(Answer::Done(_)) => {
+                let (answer, title) = self.started(before.as_deref(), source, &deadline, 4);
+                self.record(
+                    history_source,
+                    title.as_deref(),
+                    music_history::Outcome::Replaced,
+                );
+                answer
+            }
+            Ok(Answer::Failed(detail)) => {
+                self.record(history_source, None, music_history::Outcome::Failed);
+                music::failed(&detail)
+            }
+            Err(ExchangeError::Timeout) => {
+                self.record(history_source, None, music_history::Outcome::Failed);
+                music::timeout()
+            }
             // It died between the two requests: start a fresh instance.
-            Err(ExchangeError::Dead(_)) => self.start(media, source, &deadline),
+            Err(ExchangeError::Dead(_)) => self.start(media, source, history_source, &deadline),
         }
     }
 
     /// Start the one detached instance on `media`.
-    fn start(&self, media: &str, source: &str, deadline: &Deadline) -> String {
+    fn start(
+        &self,
+        media: &str,
+        source: &str,
+        history_source: &str,
+        deadline: &Deadline,
+    ) -> String {
         let Some(player) = self.player.as_deref() else {
+            self.record(history_source, None, music_history::Outcome::Failed);
             return music::player_missing();
         };
         if let Err(error) = (self.io.spawn)(player, &self.socket, media) {
+            self.record(history_source, None, music_history::Outcome::Failed);
             return music::spawn_failed(&error.to_string());
         }
-        self.started(None, source, deadline, 1)
+        let (answer, title) = self.started(None, source, deadline, 1);
+        self.record(
+            history_source,
+            title.as_deref(),
+            music_history::Outcome::Played,
+        );
+        answer
     }
 
-    /// What the model reads after a play: the title once mpv resolves one — a
-    /// search names its track a second or two after the spawn, so this looks
-    /// again until the call's budget runs out — or the honest sentence that
-    /// the player was told what to play and has not confirmed it yet.
+    /// What the model reads after a play, plus the title it resolved (when mpv
+    /// confirmed one). A search names its track a second or two after the
+    /// spawn, so this looks again until the call's budget runs out; the text
+    /// is the honest sentence that the player was told what to play when no
+    /// title arrived.
     fn started(
         &self,
         previous: Option<&str>,
         source: &str,
         deadline: &Deadline,
         request_id: u64,
-    ) -> String {
+    ) -> (String, Option<String>) {
         loop {
             let request = music::title_request(request_id);
             match self.ask(deadline, request_id, &request) {
@@ -548,17 +635,17 @@ impl Music {
                     let title = music::resolved_title(music::data_text(data.as_ref()))
                         .filter(|title| previous != Some(title.as_str()));
                     if let Some(title) = title {
-                        return music::started(&title);
+                        return (music::started(&title), Some(title));
                     }
                 }
                 Ok(Answer::Failed(_)) | Err(ExchangeError::Timeout) => {
-                    return music::started_unconfirmed(source);
+                    return (music::started_unconfirmed(source), None);
                 }
                 // A fresh instance binds its socket a moment after the spawn.
                 Err(ExchangeError::Dead(_)) => {}
             }
             let Some(left) = deadline.remaining() else {
-                return music::started_unconfirmed(source);
+                return (music::started_unconfirmed(source), None);
             };
             std::thread::sleep(left.min(MUSIC_POLL));
         }
@@ -580,14 +667,26 @@ impl Music {
             Ok(Answer::Done(data)) => music::resolved_title(music::data_text(data.as_ref())),
             Ok(Answer::Failed(_)) => None,
             Err(ExchangeError::Dead(_)) => return music::nothing_playing(),
-            Err(ExchangeError::Timeout) => return music::timeout(),
+            Err(ExchangeError::Timeout) => {
+                self.record("", None, music_history::Outcome::Failed);
+                return music::timeout();
+            }
         };
         match self.ask(&deadline, 2, &music::stop_request(2)) {
             // Started with `--idle=no`, the player exits on `stop`: nothing of
             // ours is left running, and no pid has to be signalled.
-            Ok(Answer::Done(_)) => music::stopped(title.as_deref()),
-            Ok(Answer::Failed(detail)) => music::failed(&detail),
-            Err(ExchangeError::Timeout) => music::timeout(),
+            Ok(Answer::Done(_)) => {
+                self.record("", title.as_deref(), music_history::Outcome::Stopped);
+                music::stopped(title.as_deref())
+            }
+            Ok(Answer::Failed(detail)) => {
+                self.record("", title.as_deref(), music_history::Outcome::Failed);
+                music::failed(&detail)
+            }
+            Err(ExchangeError::Timeout) => {
+                self.record("", title.as_deref(), music_history::Outcome::Failed);
+                music::timeout()
+            }
             Err(ExchangeError::Dead(_)) => music::nothing_playing(),
         }
     }
@@ -702,20 +801,64 @@ impl Music {
             Ok(Answer::Done(data)) => music::data_text(data.as_ref()),
             Ok(Answer::Failed(_)) => None,
             Err(ExchangeError::Dead(_)) => return music::nothing_playing(),
-            Err(ExchangeError::Timeout) => return music::timeout(),
+            Err(ExchangeError::Timeout) => {
+                self.record("", None, music_history::Outcome::Failed);
+                return music::timeout();
+            }
         };
         match self.ask(&deadline, 2, &music::next_request(2)) {
             Ok(Answer::Done(_)) => {
                 let after = music::resolved_title(self.title(&deadline, 3))
                     .filter(|title| before.as_deref() != Some(title.as_str()));
+                self.record("", after.as_deref(), music_history::Outcome::Advanced);
                 music::advanced(after.as_deref())
             }
             // mpv refuses `playlist-next` when the queue has one entry, and
             // keeps playing what it had.
             Ok(Answer::Failed(_)) => music::no_next(),
-            Err(ExchangeError::Timeout) => music::timeout(),
+            Err(ExchangeError::Timeout) => {
+                self.record("", None, music_history::Outcome::Failed);
+                music::timeout()
+            }
             Err(ExchangeError::Dead(_)) => music::nothing_playing(),
         }
+    }
+
+    /// `music_feedback`: attach liked/disliked to the track the user meant —
+    /// the one matching `title`, else the last Played entry — without touching
+    /// the player. Nothing played yet is its own honest sentence.
+    fn feedback(&self, arguments: &Value) -> String {
+        let music::FeedbackCall::Run { feedback, title } = music::feedback_call(arguments) else {
+            return music::feedback_unknown();
+        };
+        let Some(path) = self.history.as_deref() else {
+            return music::nothing_to_rate();
+        };
+        let entries = music_history::load(path);
+        let Some(last_played) = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.outcome == music_history::Outcome::Played)
+        else {
+            return music::nothing_to_rate();
+        };
+        let target = title
+            .as_deref()
+            .and_then(|wanted| {
+                entries.iter().rev().find(|entry| {
+                    entry.outcome == music_history::Outcome::Played && entry.title.trim() == wanted
+                })
+            })
+            .unwrap_or(last_played);
+        let recorded_title = {
+            let title = target.title.trim();
+            (!title.is_empty()).then(|| title.to_owned())
+        };
+        if let Err(error) = music_history::record_feedback(path, title.as_deref(), feedback) {
+            eprintln!("nova: no pude guardar la valoración de música: {error}");
+            return music::feedback_save_failed(&error.to_string());
+        }
+        music::feedback_recorded(feedback, recorded_title.as_deref())
     }
 
     /// One request and its reply, inside the call's remaining budget.
@@ -728,6 +871,13 @@ impl Music {
         let budget = deadline.remaining().ok_or(ExchangeError::Timeout)?;
         (self.io.exchange)(&self.socket, request_id, request, budget)
     }
+}
+
+/// The persistent music history file: `<data dir>/nova/assistant-music-history.jsonl`,
+/// the same app folder `login-path.json` lives in. Missing directories are
+/// created on the first append.
+fn music_history_path() -> Option<PathBuf> {
+    crate::shared::data_dir::app().map(|dir| dir.join(MUSIC_HISTORY_FILE))
 }
 
 /// The session's runtime directory: `$XDG_RUNTIME_DIR`, where the socket of
@@ -1099,6 +1249,7 @@ impl AssistantTools {
             music::TOOL_MUSIC_STOP => self.music.stop(),
             music::TOOL_MUSIC_NEXT => self.music.next(),
             music::TOOL_MUSIC_VOLUME => self.music.volume(arguments),
+            music::TOOL_MUSIC_FEEDBACK => self.music.feedback(arguments),
             launcher::TOOL_OPEN_APP => self.launcher.open_app(arguments),
             launcher::TOOL_OPEN_URL => self.launcher.open_url(arguments),
             other => assistant::unknown_tool(other),
@@ -1742,6 +1893,7 @@ mod tests {
                 "music_stop",
                 "music_next",
                 "music_volume",
+                "music_feedback",
                 "open_app",
                 "open_url",
             ]
@@ -1788,7 +1940,7 @@ mod tests {
             let path =
                 config_with_fallback(dir.path(), &primary_url, &fallback_url, Some("backup"));
 
-            let reply = round_with("", "hola", &path, &|_: &str, _: &Value| {
+            let reply = round_with("", "hola", &path, None, &|_: &str, _: &Value| {
                 panic!("no tool call expected")
             })
             .unwrap_or_else(|error| panic!("{label}: expected fallback reply, got {error}"));
@@ -1827,7 +1979,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = config_with_fallback(dir.path(), &primary_url, &fallback_url, Some("backup"));
 
-        let error = round_with("", "hola", &path, &|_: &str, _: &Value| {
+        let error = round_with("", "hola", &path, None, &|_: &str, _: &Value| {
             panic!("no tool call expected")
         })
         .unwrap_err();
@@ -1856,7 +2008,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = config_with_fallback(dir.path(), &url, &url, fallback_provider);
 
-            let error = round_with("", "hola", &path, &|_: &str, _: &Value| {
+            let error = round_with("", "hola", &path, None, &|_: &str, _: &Value| {
                 panic!("no tool call expected")
             })
             .unwrap_err();
@@ -1893,6 +2045,7 @@ mod tests {
             "",
             "¿qué clima hace?",
             &path,
+            None,
             &|name: &str, arguments: &Value| {
                 seen.borrow_mut().push((name.to_owned(), arguments.clone()));
                 "Resultados de DuckDuckGo para «clima en Santiago»: 1. Meteored".to_owned()
@@ -1940,7 +2093,7 @@ mod tests {
         let path = config_at(dir.path(), &url);
         let calls = std::cell::Cell::new(0);
 
-        let reply = round_with("", "¿va a llover?", &path, &|_: &str, _: &Value| {
+        let reply = round_with("", "¿va a llover?", &path, None, &|_: &str, _: &Value| {
             calls.set(calls.get() + 1);
             "Clima: no pude conectarme con Open-Meteo (timed out).".to_owned()
         })
@@ -2042,6 +2195,7 @@ mod tests {
             player: player.then(|| PathBuf::from("/usr/bin/mpv")),
             downloader: downloader.then(|| PathBuf::from("/home/quien/.local/bin/yt-dlp")),
             io: Player { spawn, exchange },
+            history: None,
         };
         (music, requests, spawns)
     }
@@ -2447,6 +2601,415 @@ mod tests {
         assert_eq!(answer, music::spawn_failed("permission denied"));
     }
 
+    // ---- music memory (S1/S2/S3): history outcomes, feedback and prompt --
+
+    #[test]
+    fn music_plays_record_played_and_replaced_entries_with_resolved_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+
+        // Nothing of ours playing: a fresh spawn is Played.
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("no such file".into())),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        music.history = Some(path.clone());
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "  lofi hip hop " }),
+        );
+        assert_eq!(answer, music::started(TITLE));
+
+        // A live player with another track: the new one replaces it.
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "https://www.youtube.com/watch?v=rFZHOHl-L8A"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!("una cosa")))),
+                Ok(Answer::Done(None)),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        music.history = Some(path.clone());
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+        assert_eq!(answer, music::started(TITLE));
+
+        let entries = music_history::load(&path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source, "lofi hip hop");
+        assert_eq!(entries[0].title, TITLE);
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+        assert_eq!(entries[0].feedback, None);
+        assert!(entries[0].timestamp > 0);
+        assert_eq!(entries[1].source, "lofi hip hop");
+        assert_eq!(entries[1].title, TITLE);
+        assert_eq!(entries[1].outcome, music_history::Outcome::Replaced);
+    }
+
+    #[test]
+    fn play_playlist_and_play_failures_record_their_own_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+
+        // Playlist: the URL is the source, even when the player had to be spawned.
+        let (mut music, _, _) = music_with(
+            Some("  https://www.youtube.com/playlist?list=PL123  "),
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("no such file".into())),
+                Ok(Answer::Done(Some(serde_json::json!("Lista de casa")))),
+            ],
+        );
+        music.history = Some(path.clone());
+        assert_eq!(
+            tools_with(music).run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({})),
+            music::started("Lista de casa")
+        );
+
+        // Timeout, missing downloader and a failed spawn are Failed entries.
+        let (mut music, _, _) = music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
+        music.history = Some(path.clone());
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi" })
+            ),
+            music::timeout()
+        );
+
+        let (mut music, _, _) =
+            music_with(Some("https://radio.test/live"), true, false, Vec::new());
+        music.history = Some(path.clone());
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi" })
+            ),
+            music::downloader_missing()
+        );
+
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![Err(ExchangeError::Dead("gone".into()))],
+        );
+        music.history = Some(path.clone());
+        music.io.spawn =
+            Rc::new(|_: &Path, _: &Path, _: &str| Err(std::io::Error::other("permission denied")));
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "electro" })
+            ),
+            music::spawn_failed("permission denied")
+        );
+
+        let entries = music_history::load(&path);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            entries[0].source,
+            "https://www.youtube.com/playlist?list=PL123"
+        );
+        assert_eq!(entries[0].title, "Lista de casa");
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+        for entry in &entries[1..] {
+            assert_eq!(entry.outcome, music_history::Outcome::Failed);
+            assert_eq!(entry.title, "");
+            assert!(entry.timestamp > 0);
+        }
+        assert_eq!(entries[1].source, "lofi");
+        assert_eq!(entries[2].source, "lofi");
+        assert_eq!(entries[3].source, "electro");
+    }
+
+    #[test]
+    fn music_next_and_stop_record_advanced_and_stopped_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!("Uno")))),
+                Ok(Answer::Done(None)),
+                Ok(Answer::Done(Some(serde_json::json!("Dos")))),
+            ],
+        );
+        music.history = Some(path.clone());
+        assert_eq!(
+            tools_with(music).run(music::TOOL_MUSIC_NEXT, &serde_json::json!({})),
+            music::advanced(Some("Dos"))
+        );
+
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+                Ok(Answer::Done(None)),
+            ],
+        );
+        music.history = Some(path.clone());
+        assert_eq!(
+            tools_with(music).run(music::TOOL_MUSIC_STOP, &serde_json::json!({})),
+            music::stopped(Some(TITLE))
+        );
+
+        let entries = music_history::load(&path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].outcome, music_history::Outcome::Advanced);
+        assert_eq!(entries[0].title, "Dos");
+        assert_eq!(entries[1].outcome, music_history::Outcome::Stopped);
+        assert_eq!(entries[1].title, TITLE);
+    }
+
+    #[test]
+    fn music_feedback_records_liked_and_disliked_by_title_and_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+        for (timestamp, title) in [
+            (1, "Artist - First"),
+            (2, "Artist - Second"),
+            (3, "Artist - Third"),
+        ] {
+            music_history::append(
+                &path,
+                &music_history::MusicEntry {
+                    timestamp,
+                    source: "q".into(),
+                    title: title.into(),
+                    outcome: music_history::Outcome::Played,
+                    feedback: None,
+                },
+            )
+            .unwrap();
+        }
+        let (mut music, requests, spawns) = music_with(None, true, true, Vec::new());
+        music.history = Some(path.clone());
+        let tools = tools_with(music);
+
+        let liked = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "liked", "title": " Artist - First " }),
+        );
+        assert!(liked.contains("Artist - First"), "{liked}");
+        assert!(liked.contains("te gusta"), "{liked}");
+
+        let disliked = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "disliked", "title": "Artist - Second" }),
+        );
+        assert!(disliked.contains("Artist - Second"), "{disliked}");
+        assert!(disliked.contains("no te gusta"), "{disliked}");
+
+        // No title and an unknown title both fall back to the last Played entry.
+        let fallback = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "disliked" }),
+        );
+        assert!(fallback.contains("Artist - Third"), "{fallback}");
+        let unknown_title = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "liked", "title": "Nobody - Nope" }),
+        );
+        assert!(unknown_title.contains("Artist - Third"), "{unknown_title}");
+
+        let entries = music_history::load(&path);
+        assert_eq!(entries[0].feedback, Some(music_history::Feedback::Liked));
+        assert_eq!(entries[1].feedback, Some(music_history::Feedback::Disliked));
+        assert_eq!(entries[2].feedback, Some(music_history::Feedback::Liked));
+        // Feedback records taste without driving the player.
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn music_feedback_with_nothing_played_says_there_is_nothing_to_rate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, requests, spawns) = music_with(None, true, true, Vec::new());
+        music.history = Some(path.clone());
+        let tools = tools_with(music);
+
+        assert_eq!(
+            tools.run(
+                music::TOOL_MUSIC_FEEDBACK,
+                &serde_json::json!({ "feedback": "liked" })
+            ),
+            music::nothing_to_rate()
+        );
+        assert!(!path.exists(), "nothing to rate creates no history file");
+        assert_eq!(
+            tools.run(
+                music::TOOL_MUSIC_FEEDBACK,
+                &serde_json::json!({ "feedback": "meh" })
+            ),
+            music::feedback_unknown()
+        );
+
+        music_history::append(
+            &path,
+            &music_history::MusicEntry {
+                timestamp: 1,
+                source: "q".into(),
+                title: String::new(),
+                outcome: music_history::Outcome::Failed,
+                feedback: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            tools.run(
+                music::TOOL_MUSIC_FEEDBACK,
+                &serde_json::json!({ "feedback": "liked" })
+            ),
+            music::nothing_to_rate()
+        );
+        assert_eq!(music_history::load(&path).len(), 1);
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failing_history_append_does_not_fail_the_tool_call() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the history file should be makes append fail.
+        let blocked = dir.path().join("history-is-a-directory");
+        std::fs::create_dir(&blocked).unwrap();
+        let (mut music, _, _) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("no such file".into())),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        music.history = Some(blocked.clone());
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+        assert_eq!(answer, music::started(TITLE));
+        assert!(blocked.is_dir(), "the failed append left its path alone");
+    }
+
+    #[test]
+    fn round_with_injects_the_taste_note_and_self_pick_guidance() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Listo\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (url, server) = serve(response("200 OK", body));
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_at(dir.path(), &url);
+        let history = dir.path().join("assistant-music-history.jsonl");
+        for (timestamp, title, feedback) in [
+            (
+                1,
+                "Daft Punk - One More Time",
+                Some(music_history::Feedback::Liked),
+            ),
+            (
+                2,
+                "Daft Punk - Around the World",
+                Some(music_history::Feedback::Disliked),
+            ),
+        ] {
+            music_history::append(
+                &history,
+                &music_history::MusicEntry {
+                    timestamp,
+                    source: "q".into(),
+                    title: title.into(),
+                    outcome: music_history::Outcome::Played,
+                    feedback,
+                },
+            )
+            .unwrap();
+        }
+
+        let reply = round_with(
+            "",
+            "pon algo",
+            &path,
+            Some(&history),
+            &|_: &str, _: &Value| panic!("no tool call expected"),
+        )
+        .unwrap();
+        assert_eq!(reply, "Listo!");
+        let sent = String::from_utf8(server.join().unwrap()).unwrap();
+        let json = body_of(&sent);
+        let system = json["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("Música reciente que puse"), "{system}");
+        assert!(
+            system.contains("Daft Punk - One More Time (me gusta)"),
+            "{system}"
+        );
+        assert!(
+            system.contains("Daft Punk - Around the World (no me gusta)"),
+            "{system}"
+        );
+        assert!(system.contains("Gustos por artista"), "{system}");
+        assert!(system.contains("sin nombrar un género"), "{system}");
+        assert!(system.contains("elige tú la pista"), "{system}");
+        assert!(system.contains("music_feedback"), "{system}");
+    }
+
+    #[test]
+    fn round_with_empty_history_leaves_the_system_prompt_without_music_sections() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hola\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (url, server) = serve(response("200 OK", body));
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_at(dir.path(), &url);
+        let missing_history = dir.path().join("no-history-yet.jsonl");
+
+        let reply = round_with(
+            "",
+            "hola",
+            &path,
+            Some(&missing_history),
+            &|_: &str, _: &Value| panic!("no tool call expected"),
+        )
+        .unwrap();
+        assert_eq!(reply, "Hola!");
+        let sent = String::from_utf8(server.join().unwrap()).unwrap();
+        let json = body_of(&sent);
+        let system = json["messages"][0]["content"].as_str().unwrap();
+        assert!(system.starts_with("SYS\n\n"), "{system}");
+        assert!(
+            system.contains("Fecha y hora local del sistema: "),
+            "{system}"
+        );
+        assert!(!system.contains("Música reciente"), "{system}");
+        assert!(!system.contains("Gustos por artista"), "{system}");
+        assert!(!system.contains("music_feedback"), "{system}");
+        assert!(!system.contains("elige tú la pista"), "{system}");
+        assert!(!missing_history.exists());
+    }
+
     // ---- music volume (S4/T5): the same fake player ---------------------
 
     #[test]
@@ -2737,6 +3300,7 @@ mod tests {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
             },
+            history: None,
         };
         assert!(
             music.player.is_some() && music.downloader.is_some(),
@@ -2803,6 +3367,7 @@ mod tests {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
             },
+            history: None,
         };
         assert!(
             music.player.is_some() && music.downloader.is_some(),
@@ -2895,6 +3460,7 @@ mod tests {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
             },
+            history: None,
         };
         assert!(
             music.player.is_some() && music.downloader.is_some(),

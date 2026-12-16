@@ -107,21 +107,71 @@ fn clock_formats_a_fixed_instant_in_local_time() {
 #[test]
 fn the_system_prompt_carries_the_clock_after_the_personality() {
     assert_eq!(
-        system_prompt_with_clock("Eres Nova.", "Fecha y hora local del sistema: …"),
+        system_prompt_with_clock("Eres Nova.", "Fecha y hora local del sistema: …", None),
         "Eres Nova.\n\nFecha y hora local del sistema: …"
     );
     // An empty note leaves the configured personality exactly as it was.
-    assert_eq!(system_prompt_with_clock("Eres Nova.", ""), "Eres Nova.");
     assert_eq!(
-        system_prompt_with_clock("Eres Nova.\n", "Nota"),
+        system_prompt_with_clock("Eres Nova.", "", None),
+        "Eres Nova."
+    );
+    assert_eq!(
+        system_prompt_with_clock("Eres Nova.\n", "Nota", None),
         "Eres Nova.\n\nNota"
     );
+    // An empty taste note (or none) adds nothing: the prompt is byte-identical
+    // to the one the two-part clock builder used to produce.
+    assert_eq!(
+        system_prompt_with_clock("Eres Nova.", "Fecha y hora local del sistema: …", Some("")),
+        "Eres Nova.\n\nFecha y hora local del sistema: …"
+    );
+    assert_eq!(
+        system_prompt_with_clock(
+            "Eres Nova.",
+            "Fecha y hora local del sistema: …",
+            Some("  ")
+        ),
+        "Eres Nova.\n\nFecha y hora local del sistema: …"
+    );
+}
+
+#[test]
+fn the_system_prompt_appends_taste_and_music_guidance_as_a_section() {
+    let prompt = system_prompt_with_clock(
+        "Eres Nova.",
+        "Fecha y hora local del sistema: …",
+        Some(
+            "Música reciente que puse (de la más vieja a la más reciente):\n- Daft Punk - One More Time (me gusta)",
+        ),
+    );
+    assert!(
+        prompt.starts_with(
+            "Eres Nova.\n\nFecha y hora local del sistema: …\n\nMúsica reciente que puse"
+        ),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Daft Punk - One More Time (me gusta)"),
+        "{prompt}"
+    );
+    // The guidance tells the model to self-pick on open-ended requests and to
+    // record taste with the new tool.
+    assert!(prompt.contains("sin nombrar un género"), "{prompt}");
+    assert!(prompt.contains("elige tú la pista"), "{prompt}");
+    assert!(
+        prompt.contains("diferente de lo que pusiste recientemente"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("prefiriendo lo que le gustó"), "{prompt}");
+    assert!(prompt.contains("valoración negativa"), "{prompt}");
+    assert!(prompt.contains("dile qué elegiste"), "{prompt}");
+    assert!(prompt.contains("music_feedback"), "{prompt}");
 }
 
 #[test]
 fn the_tool_specs_offer_the_weather_the_search_the_music_and_the_launcher() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 9);
+    assert_eq!(specs.len(), 10);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -739,9 +789,9 @@ fn the_music_texts_say_what_happened() {
 }
 
 #[test]
-fn the_music_tool_specs_are_one_query_three_without_arguments_and_the_volume() {
+fn the_music_tool_specs_are_one_query_three_without_arguments_the_volume_and_feedback() {
     let specs = music::tool_specs();
-    assert_eq!(specs.len(), 5);
+    assert_eq!(specs.len(), 6);
     let names: Vec<&str> = specs
         .iter()
         .map(|spec| spec["function"]["name"].as_str().unwrap())
@@ -770,6 +820,87 @@ fn the_music_tool_specs_are_one_query_three_without_arguments_and_the_volume() {
     assert_eq!(
         volume["parameters"]["properties"]["level"]["type"],
         "number"
+    );
+    // The feedback tool takes liked/disliked and an optional title.
+    assert_eq!(music::TOOL_MUSIC_FEEDBACK, "music_feedback");
+    let feedback = &specs[5]["function"];
+    assert_eq!(feedback["name"], music::TOOL_MUSIC_FEEDBACK);
+    assert_eq!(
+        feedback["parameters"]["properties"]["feedback"]["enum"],
+        json!(["liked", "disliked"])
+    );
+    assert_eq!(
+        feedback["parameters"]["properties"]["title"]["type"],
+        "string"
+    );
+    assert_eq!(feedback["parameters"]["required"], json!(["feedback"]));
+    assert!(
+        feedback["description"].as_str().unwrap().contains("gusta"),
+        "{feedback}"
+    );
+}
+
+#[test]
+fn the_feedback_arguments_become_a_feedback_call() {
+    use music::FeedbackCall;
+    use music_history::Feedback;
+
+    assert_eq!(
+        music::feedback_call(&json!({ "feedback": "liked" })),
+        FeedbackCall::Run {
+            feedback: Feedback::Liked,
+            title: None,
+        }
+    );
+    assert_eq!(
+        music::feedback_call(&json!({ "feedback": " DISLIKED ", "title": "  Artist - Song " })),
+        FeedbackCall::Run {
+            feedback: Feedback::Disliked,
+            title: Some("Artist - Song".into()),
+        }
+    );
+    assert_eq!(
+        music::feedback_call(&json!({ "feedback": "liked", "title": "   " })),
+        FeedbackCall::Run {
+            feedback: Feedback::Liked,
+            title: None,
+        }
+    );
+    assert_eq!(music::feedback_call(&json!({})), FeedbackCall::Unknown);
+    assert_eq!(
+        music::feedback_call(&json!({ "feedback": "meh" })),
+        FeedbackCall::Unknown
+    );
+}
+
+#[test]
+fn the_feedback_texts_say_what_was_recorded_or_why_not() {
+    use music_history::Feedback;
+
+    let liked = music::feedback_recorded(Feedback::Liked, Some("Daft Punk - One More Time"));
+    let disliked = music::feedback_recorded(Feedback::Disliked, Some("Daft Punk - One More Time"));
+    assert!(liked.contains("Daft Punk - One More Time"), "{liked}");
+    assert!(liked.contains("te gusta"), "{liked}");
+    assert!(disliked.contains("no te gusta"), "{disliked}");
+    assert_ne!(liked, disliked);
+    assert_ne!(
+        music::feedback_recorded(Feedback::Liked, None),
+        music::feedback_recorded(Feedback::Liked, Some("x"))
+    );
+    assert!(
+        music::nothing_to_rate().contains("nada que valorar"),
+        "{}",
+        music::nothing_to_rate()
+    );
+    let unknown = music::feedback_unknown();
+    assert!(
+        unknown.contains("liked") && unknown.contains("disliked"),
+        "{unknown}"
+    );
+    assert!(
+        music::feedback_save_failed("denied").contains("denied"),
+        "{}",
+        music::feedback_save_failed("denied")
     );
 }
 
@@ -1045,8 +1176,8 @@ fn launcher_tool_specs_take_an_app_name_and_a_url() {
 
     // The names also appear in the full catalog, after the music tools.
     let all: Vec<&str> = tool_names().to_vec();
-    assert_eq!(all.len(), 9);
-    assert_eq!(&all[7..], &["open_app", "open_url"]);
+    assert_eq!(all.len(), 10);
+    assert_eq!(&all[8..], &["open_app", "open_url"]);
 }
 
 #[test]

@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::music_history::Feedback;
+
 /// The user's fixed playlist, a URL. Unset (or blank): `play_playlist` says
 /// no playlist is configured instead of guessing one.
 pub const ENV_MUSIC_PLAYLIST: &str = "NOVA_MUSIC_PLAYLIST";
@@ -56,6 +58,7 @@ pub const TOOL_PLAY_PLAYLIST: &str = "play_playlist";
 pub const TOOL_MUSIC_STOP: &str = "music_stop";
 pub const TOOL_MUSIC_NEXT: &str = "music_next";
 pub const TOOL_MUSIC_VOLUME: &str = "music_volume";
+pub const TOOL_MUSIC_FEEDBACK: &str = "music_feedback";
 
 /// The loudest volume mpv accepts here (`--volume-max` defaults to 130). A
 /// higher percent is not clamped by mpv, it is refused: `set_property volume
@@ -65,17 +68,19 @@ pub const MAX_VOLUME: f64 = 130.0;
 /// What one bare "sube"/"baja" moves the volume, in percent.
 pub const VOLUME_STEP: f64 = 15.0;
 
-/// The five music tools, in the order [`tool_specs`] offers them.
-pub const TOOL_NAMES: [&str; 5] = [
+/// The six music tools, in the order [`tool_specs`] offers them.
+pub const TOOL_NAMES: [&str; 6] = [
     TOOL_PLAY_MUSIC,
     TOOL_PLAY_PLAYLIST,
     TOOL_MUSIC_STOP,
     TOOL_MUSIC_NEXT,
     TOOL_MUSIC_VOLUME,
+    TOOL_MUSIC_FEEDBACK,
 ];
 
 /// The music tools as the model sees them: one takes a search query, three
-/// take nothing, and the volume one takes its action (plus a level for `set`).
+/// take nothing, the volume one takes its action (plus a level for `set`), and
+/// the feedback one takes liked/disliked (plus an optional title).
 pub fn tool_specs() -> Vec<Value> {
     vec![
         json!({
@@ -147,6 +152,30 @@ pub fn tool_specs() -> Vec<Value> {
                         },
                     },
                     "required": ["action"],
+                },
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": TOOL_MUSIC_FEEDBACK,
+                "description": "Anota si al usuario le gusta o no la canción que está sonando o la \
+                                última que puse. No pone música: solo guarda el gusto para las \
+                                próximas rondas.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "feedback": {
+                            "type": "string",
+                            "enum": ["liked", "disliked"],
+                            "description": "liked si le gusta; disliked si no le gusta.",
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Opcional: el título de la canción que se valora, si lo sabes.",
+                        },
+                    },
+                    "required": ["feedback"],
                 },
             }
         }),
@@ -334,6 +363,41 @@ pub fn volume_call(arguments: &Value) -> VolumeCall {
         "status" => VolumeCall::Run(VolumeAction::Status),
         _ => VolumeCall::Unknown,
     }
+}
+
+/// What the model asked `music_feedback` to record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackCall {
+    Run {
+        feedback: Feedback,
+        title: Option<String>,
+    },
+    /// No `feedback`, or one other than liked/disliked.
+    Unknown,
+}
+
+/// The arguments of `music_feedback` as one [`FeedbackCall`]. The feedback
+/// word is read forgivingly (trimmed, any case); a blank `title` is none, so
+/// it falls back to the last track.
+pub fn feedback_call(arguments: &Value) -> FeedbackCall {
+    let feedback = arguments
+        .get("feedback")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let feedback = match feedback.as_str() {
+        "liked" => Feedback::Liked,
+        "disliked" => Feedback::Disliked,
+        _ => return FeedbackCall::Unknown,
+    };
+    let title = arguments
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned);
+    FeedbackCall::Run { feedback, title }
 }
 
 /// `set`'s `level`: a number, or the text a model may write instead.
@@ -628,6 +692,35 @@ pub fn failed(detail: &str) -> String {
 /// What the model reads when `play_music` arrived without a query.
 pub fn missing_query() -> String {
     "Música: falta el texto a buscar en el argumento query.".to_owned()
+}
+
+/// What the model reads after `music_feedback` recorded the user's taste.
+pub fn feedback_recorded(feedback: Feedback, title: Option<&str>) -> String {
+    let verdict = match feedback {
+        Feedback::Liked => "que te gusta",
+        Feedback::Disliked => "que no te gusta",
+    };
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => format!("Música: anoté {verdict} «{title}»."),
+        None => format!("Música: anoté {verdict} la última canción."),
+    }
+}
+
+/// What the model reads when `music_feedback` arrives before anything played:
+/// there is no track to rate yet.
+pub fn nothing_to_rate() -> String {
+    "Música: todavía no hay ninguna canción que haya puesto, así que no hay nada que valorar."
+        .to_owned()
+}
+
+/// What the model reads when `music_feedback` arrived without liked/disliked.
+pub fn feedback_unknown() -> String {
+    "Música: para valorar una canción manda feedback con liked o disliked.".to_owned()
+}
+
+/// What the model reads when the feedback could not be saved to disk.
+pub fn feedback_save_failed(detail: &str) -> String {
+    format!("Música: no pude guardar la valoración ({detail}).")
 }
 
 /// One request as mpv reads it: a JSON object with its `command` and the

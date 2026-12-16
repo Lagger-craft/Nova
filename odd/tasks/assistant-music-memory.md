@@ -15,6 +15,8 @@ The Nova voice assistant (the "round" loop in `crates/app/src/features/voice/tur
 - **T1** (S4, S5): new `gentle-core` assistant music-history module: entry struct, JSONL read/append with a bounded recent window, taste-note builder for the model, unit tests. Route: writer A, gentle-ai-worker. Commit: `97d99c30` (verified: 9/9 module tests green, clippy clean).
 - **T2** (S1, S2, S3, S5): voice-turn integration: record played/replaced/stopped/advanced/failed outcomes, new `music_feedback` tool (liked/disliked), inject the taste note into the round system prompt, model-facing guidance for open-ended picks; turn.rs tests; update the assistant music docs section. Route: writer B, gentle-ai-worker (after T1). Commits: `9d010a26` (T2), `11ba3aad` (Replaced-as-played fix in music_history, test-first).
 - Risk line: item 3 — `system_prompt_with_clock` (shared round-prompt helper) gained an optional taste section; guarded by empty-history byte-identity test and the full suite. Independent verifier dispatched (gentle-ai-verify).
+- Verifier verdict (task mxqnoz1f-7-rciy): S1/S3/S5 covered; S2/S4 partial — blocker: app-side `Music::feedback` filtered only `Played` (turn.rs:838-852), contradicting `record_feedback`'s Played|Replaced semantics; two reproduced probes. Doc advisories: taste-note trigger condition and empty source of Stopped/Advanced entries.
+- Blocker fix: commit `6536f0c9` (played-equivalent predicate in app-side feedback selection + reply naming the marked entry + two verifier regression tests RED→GREEN; both docs advisories corrected). Verdict after fix: all S# covered.
 
 ## Log
 

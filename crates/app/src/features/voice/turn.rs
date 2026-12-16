@@ -825,8 +825,10 @@ impl Music {
     }
 
     /// `music_feedback`: attach liked/disliked to the track the user meant —
-    /// the one matching `title`, else the last Played entry — without touching
-    /// the player. Nothing played yet is its own honest sentence.
+    /// the one matching `title`, else the last played entry (`Played` or
+    /// `Replaced`, the same predicate `music_history::record_feedback` uses) —
+    /// without touching the player. Nothing played yet is its own honest
+    /// sentence.
     fn feedback(&self, arguments: &Value) -> String {
         let music::FeedbackCall::Run { feedback, title } = music::feedback_call(arguments) else {
             return music::feedback_unknown();
@@ -835,21 +837,18 @@ impl Music {
             return music::nothing_to_rate();
         };
         let entries = music_history::load(path);
-        let Some(last_played) = entries
-            .iter()
-            .rev()
-            .find(|entry| entry.outcome == music_history::Outcome::Played)
-        else {
-            return music::nothing_to_rate();
-        };
         let target = title
             .as_deref()
             .and_then(|wanted| {
-                entries.iter().rev().find(|entry| {
-                    entry.outcome == music_history::Outcome::Played && entry.title.trim() == wanted
-                })
+                entries
+                    .iter()
+                    .rev()
+                    .find(|entry| played_equivalent(entry) && entry.title.trim() == wanted)
             })
-            .unwrap_or(last_played);
+            .or_else(|| entries.iter().rev().find(|entry| played_equivalent(entry)));
+        let Some(target) = target else {
+            return music::nothing_to_rate();
+        };
         let recorded_title = {
             let title = target.title.trim();
             (!title.is_empty()).then(|| title.to_owned())
@@ -878,6 +877,15 @@ impl Music {
 /// created on the first append.
 fn music_history_path() -> Option<PathBuf> {
     crate::shared::data_dir::app().map(|dir| dir.join(MUSIC_HISTORY_FILE))
+}
+
+/// Whether a history entry counts as a track that played: `Played` or
+/// `Replaced`, mirroring `music_history::record_feedback` and `taste_note`.
+fn played_equivalent(entry: &music_history::MusicEntry) -> bool {
+    matches!(
+        entry.outcome,
+        music_history::Outcome::Played | music_history::Outcome::Replaced
+    )
 }
 
 /// The session's runtime directory: `$XDG_RUNTIME_DIR`, where the socket of
@@ -2836,6 +2844,75 @@ mod tests {
         assert_eq!(entries[1].feedback, Some(music_history::Feedback::Disliked));
         assert_eq!(entries[2].feedback, Some(music_history::Feedback::Liked));
         // Feedback records taste without driving the player.
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn music_feedback_without_title_anchors_to_the_newest_played_or_replaced_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+        for (timestamp, title, outcome) in [
+            (1, "Artist - Older", music_history::Outcome::Played),
+            (2, "Artist - Newer", music_history::Outcome::Replaced),
+        ] {
+            music_history::append(
+                &path,
+                &music_history::MusicEntry {
+                    timestamp,
+                    source: "q".into(),
+                    title: title.into(),
+                    outcome,
+                    feedback: None,
+                },
+            )
+            .unwrap();
+        }
+        let (mut music, requests, spawns) = music_with(None, true, true, Vec::new());
+        music.history = Some(path.clone());
+        let tools = tools_with(music);
+
+        let reply = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "disliked" }),
+        );
+        assert!(reply.contains("Artist - Newer"), "{reply}");
+        assert!(reply.contains("no te gusta"), "{reply}");
+        let entries = music_history::load(&path);
+        assert_eq!(entries[0].feedback, None);
+        assert_eq!(entries[1].feedback, Some(music_history::Feedback::Disliked));
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn music_feedback_accepts_a_replaced_only_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("assistant-music-history.jsonl");
+        music_history::append(
+            &path,
+            &music_history::MusicEntry {
+                timestamp: 1,
+                source: "q".into(),
+                title: "Artist - Solo".into(),
+                outcome: music_history::Outcome::Replaced,
+                feedback: None,
+            },
+        )
+        .unwrap();
+        let (mut music, requests, spawns) = music_with(None, true, true, Vec::new());
+        music.history = Some(path.clone());
+        let tools = tools_with(music);
+
+        let reply = tools.run(
+            music::TOOL_MUSIC_FEEDBACK,
+            &serde_json::json!({ "feedback": "liked", "title": "Artist - Solo" }),
+        );
+        assert_ne!(reply, music::nothing_to_rate());
+        assert!(reply.contains("Artist - Solo"), "{reply}");
+        assert!(reply.contains("te gusta"), "{reply}");
+        let entries = music_history::load(&path);
+        assert_eq!(entries[0].feedback, Some(music_history::Feedback::Liked));
         assert!(requests.borrow().is_empty());
         assert!(spawns.borrow().is_empty());
     }

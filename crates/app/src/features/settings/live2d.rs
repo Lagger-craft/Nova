@@ -14,8 +14,9 @@ use gpui_kit::*;
 use super::layout::{Tone, actions, note, row, section_described};
 use super::{SettingsEvent, SettingsView};
 use crate::features::setup::Words;
-use crate::features::setup::live2d::{self, Live2dStatus};
+use crate::features::setup::live2d::{self, DevServerStatus, Live2dStatus};
 use crate::shared::{language, ui};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Install output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -34,6 +35,21 @@ pub(super) struct Live2d {
 
 /// What a job does on the background executor.
 type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
+
+/// The app-quit hook that stops a Live2D dev server started from Settings is
+/// registered once, detached from the Settings overlay's lifetime.
+static QUIT_HOOK: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn install_quit_hook(cx: &mut Context<SettingsView>) {
+    if QUIT_HOOK.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    App::on_app_quit(cx, |_| {
+        live2d::shutdown();
+        async {}
+    })
+    .detach();
+}
 
 impl SettingsView {
     /// Look at the machine again (Pi's `mcp.json`, the studio folder and the
@@ -185,6 +201,25 @@ impl SettingsView {
                 .label(label)
                 .disabled(busy)
         };
+        let dev_server = match &status.dev_server {
+            DevServerStatus::Running { pid: Some(pid), .. } => format!(
+                "{} {pid}",
+                language::text(cx, "settings.integrations.live2d.server_running_pid")
+            ),
+            DevServerStatus::Running { pid: None, .. } => {
+                language::text(cx, "settings.integrations.live2d.server_running")
+            }
+            DevServerStatus::Launching => {
+                language::text(cx, "settings.integrations.live2d.server_launching")
+            }
+            DevServerStatus::Offline => {
+                language::text(cx, "settings.integrations.live2d.server_offline")
+            }
+            DevServerStatus::Failed(reason) => format!(
+                "{} {reason}",
+                language::text(cx, "settings.integrations.live2d.server_failed")
+            ),
+        };
         let bridge = match &status.bridge {
             Some(bridge) => {
                 let mut parts = vec![language::text(
@@ -243,9 +278,51 @@ impl SettingsView {
                 language::text(cx, "settings.integrations.live2d.bridge"),
                 bridge,
             ))
+            .child(row(
+                language::text(cx, "settings.integrations.live2d.dev_server"),
+                dev_server,
+            ))
             .child(
                 actions()
                     .mt_3()
+                    .when(status.bridge.is_none() && status.studio_ready, |d| {
+                        d.child(
+                            action(
+                                "live2d-launch",
+                                IconName::Play,
+                                language::text(cx, "settings.integrations.live2d.launch"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let label =
+                                    language::text(cx, "settings.integrations.live2d.job_launch");
+                                this.run_live2d(label, live2d::launch, false, cx)
+                            })),
+                        )
+                    })
+                    .when(
+                        matches!(
+                            &status.dev_server,
+                            DevServerStatus::Running { owned: true, .. }
+                        ),
+                        |d| {
+                            d.child(
+                                action(
+                                    "live2d-stop",
+                                    IconName::Square,
+                                    language::text(cx, "settings.integrations.live2d.stop"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let label = language::text(
+                                            cx,
+                                            "settings.integrations.live2d.job_stop",
+                                        );
+                                        this.run_live2d(label, live2d::stop, false, cx)
+                                    },
+                                )),
+                            )
+                        },
+                    )
                     .when(status.connected, |d| {
                         d.child(
                             action(

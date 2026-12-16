@@ -19,6 +19,7 @@ mod remote;
 pub mod tower;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::App;
 use serde_json::json;
@@ -285,6 +286,18 @@ pub struct Words {
     live2d_connecting: String,
     live2d_done: String,
     live2d_added_not_in_home: String,
+    live2d_server_npm_missing: String,
+    live2d_server_already: String,
+    live2d_server_starting: String,
+    live2d_server_started: String,
+    live2d_server_ready: String,
+    live2d_server_exited: String,
+    live2d_server_timeout: String,
+    live2d_server_spawn_failed: String,
+    live2d_server_stopping: String,
+    live2d_server_stopped: String,
+    live2d_server_not_running: String,
+    live2d_server_launching: String,
     tower_no_package: String,
     tower_no_package_in: String,
     tower_already_there: String,
@@ -523,6 +536,18 @@ impl Words {
             live2d_connecting: text("setup.live2d.connecting"),
             live2d_done: text("setup.live2d.done"),
             live2d_added_not_in_home: text("setup.live2d.added_not_in_home"),
+            live2d_server_npm_missing: text("setup.live2d.server_npm_missing"),
+            live2d_server_already: text("setup.live2d.server_already"),
+            live2d_server_starting: text("setup.live2d.server_starting"),
+            live2d_server_started: text("setup.live2d.server_started"),
+            live2d_server_ready: text("setup.live2d.server_ready"),
+            live2d_server_exited: text("setup.live2d.server_exited"),
+            live2d_server_timeout: text("setup.live2d.server_timeout"),
+            live2d_server_spawn_failed: text("setup.live2d.server_spawn_failed"),
+            live2d_server_stopping: text("setup.live2d.server_stopping"),
+            live2d_server_stopped: text("setup.live2d.server_stopped"),
+            live2d_server_not_running: text("setup.live2d.server_not_running"),
+            live2d_server_launching: text("setup.live2d.server_launching"),
             tower_no_package: text("setup.tower.no_package"),
             tower_no_package_in: text("setup.tower.no_package_in"),
             tower_already_there: text("setup.tower.already_there"),
@@ -647,6 +672,19 @@ pub fn apply_toolchain_path() {
         }
     }
     pi_rpc::set_extra_path(dirs);
+}
+
+/// Node.js was provisioned into the app's toolchain during this run. Its first
+/// run can take longer while the system scans the new files, so a dependent
+/// health check (the Live2D dev server) gets `probe::FIRST_RUN`.
+static NODE_PROVISIONED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn mark_node_provisioned() {
+    NODE_PROVISIONED.store(true, Ordering::Release);
+}
+
+pub fn node_just_provisioned() -> bool {
+    NODE_PROVISIONED.load(Ordering::Acquire)
 }
 
 /// After an install: new folders on the PATH, and pi-rpc's cached login

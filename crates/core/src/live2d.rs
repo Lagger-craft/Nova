@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The MCP server's name, so its tools are `mcp__langcore-live2d__…`.
 pub const SERVER: &str = "langcore-live2d";
@@ -17,6 +17,10 @@ pub const DEFAULT_BRIDGE_URL: &str = "http://127.0.0.1:5173";
 pub const DEFAULT_PORT: u16 = 5173;
 /// The studio folder, relative to the user's home.
 pub const STUDIO_FOLDER: &str = "Projects/langcore-live2d-studio";
+/// The app-data-dir file that remembers which dev server it started.
+pub const DEV_SERVER_STATE_FILE: &str = "live2d-dev-server.json";
+/// The dev server's output log, beside the state file.
+pub const DEV_SERVER_LOG_FILE: &str = "live2d-dev-server.log";
 /// The description the agent's `mcp list` shows for this server.
 pub const DESCRIPTION: &str = "LangCore Live2D Studio avatar: link the assistant to a Live2D character \
 (switch characters, set expressions and state, and perform clips) through the studio's Agent \
@@ -69,11 +73,21 @@ pub fn mcp_add_argv(studio: &Path, bridge_url: &str) -> Argv {
     }
 }
 
+/// `npm` on Unix, `npm.cmd` on Windows, where npm is a batch shim.
+pub fn npm_program(windows: bool) -> &'static str {
+    if windows { "npm.cmd" } else { "npm" }
+}
+
 /// `npm run dev -- --port <port> --strictPort`, run in `studio`.
 pub fn dev_server(studio: &Path, port: u16) -> DevServer {
+    dev_server_for(studio, port, cfg!(windows))
+}
+
+/// [`dev_server`] for a named OS, so both npm programs are testable here.
+pub fn dev_server_for(studio: &Path, port: u16, windows: bool) -> DevServer {
     DevServer {
         argv: Argv {
-            program: "npm".to_string(),
+            program: npm_program(windows).to_string(),
             args: vec![
                 "run".to_string(),
                 "dev".to_string(),
@@ -85,6 +99,34 @@ pub fn dev_server(studio: &Path, port: u16) -> DevServer {
         },
         cwd: studio.to_path_buf(),
     }
+}
+
+/// The dev server the app started (or saw running on its pinned port).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevServerState {
+    pub pid: u32,
+    pub port: u16,
+}
+
+/// Where the app keeps the dev server state in its own data folder.
+pub fn dev_server_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DEV_SERVER_STATE_FILE)
+}
+
+/// Where the app keeps the dev server's output log in its own data folder.
+pub fn dev_server_log_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DEV_SERVER_LOG_FILE)
+}
+
+/// JSON for the dev server state file.
+pub fn encode_dev_server_state(state: &DevServerState) -> Result<String, serde_json::Error> {
+    serde_json::to_string(state)
+}
+
+/// Reads a dev server state file; garbage or zeroed ids mean there is none.
+pub fn parse_dev_server_state(text: &str) -> Option<DevServerState> {
+    let state: DevServerState = serde_json::from_str(text).ok()?;
+    (state.pid > 0 && state.port > 0).then_some(state)
 }
 
 /// `GET <bridge>/api/agent/status`.
@@ -159,6 +201,50 @@ mod tests {
     }
 
     #[test]
+    fn npm_resolves_to_npm_cmd_on_windows_and_npm_elsewhere() {
+        assert_eq!(npm_program(false), "npm");
+        assert_eq!(npm_program(true), "npm.cmd");
+        let studio = Path::new("/studio");
+        assert_eq!(
+            dev_server_for(studio, DEFAULT_PORT, false).argv.program,
+            "npm"
+        );
+        assert_eq!(
+            dev_server_for(studio, DEFAULT_PORT, true).argv.program,
+            "npm.cmd"
+        );
+        assert_eq!(
+            dev_server_for(studio, DEFAULT_PORT, true).argv.args,
+            dev_server_for(studio, DEFAULT_PORT, false).argv.args
+        );
+    }
+
+    #[test]
+    fn dev_server_state_round_trips_in_the_apps_own_data_dir() {
+        let data = Path::new("/home/devel/.local/share/nova");
+        assert_eq!(
+            dev_server_state_path(data),
+            data.join("live2d-dev-server.json")
+        );
+        assert_eq!(
+            dev_server_log_path(data),
+            data.join("live2d-dev-server.log")
+        );
+        let state = DevServerState {
+            pid: 4242,
+            port: DEFAULT_PORT,
+        };
+        let encoded = encode_dev_server_state(&state).expect("state encodes");
+        assert_eq!(parse_dev_server_state(&encoded), Some(state));
+        assert!(encoded.contains("\"pid\":4242"));
+        assert!(encoded.contains("\"port\":5173"));
+        assert_eq!(parse_dev_server_state("not json"), None);
+        assert_eq!(parse_dev_server_state(r#"{"pid":0,"port":5173}"#), None);
+        assert_eq!(parse_dev_server_state(r#"{"pid":42,"port":0}"#), None);
+        assert_eq!(parse_dev_server_state(r#"{"pid":42}"#), None);
+    }
+
+    #[test]
     fn a_bridge_url_keeps_no_trailing_slash_and_the_studio_folder_is_under_home() {
         let studio = studio_folder(Path::new("/home/devel"));
         assert_eq!(
@@ -185,7 +271,7 @@ mod tests {
         let studio = Path::new("/home/devel/Projects/langcore-live2d-studio");
         let server = dev_server(studio, DEFAULT_PORT);
         assert_eq!(server.cwd, studio);
-        assert_eq!(server.argv.program, "npm");
+        assert_eq!(server.argv.program, npm_program(cfg!(windows)));
         assert_eq!(
             server.argv.args,
             vec!["run", "dev", "--", "--port", "5173", "--strictPort"]

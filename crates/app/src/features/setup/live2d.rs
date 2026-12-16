@@ -4,19 +4,33 @@
 //! decoder live in `gentle_core::live2d`.
 
 use std::path::Path;
-use std::time::Duration;
+use std::process::{Child, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use gentle_core::live2d::{
-    BridgeStatus, DEFAULT_BRIDGE_URL, SERVER, mcp_add_argv, parse_status, status_url, studio_folder,
+    BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerState, SERVER, dev_server,
+    dev_server_log_path, dev_server_state_path, encode_dev_server_state, mcp_add_argv,
+    parse_dev_server_state, parse_status, status_url, studio_folder,
 };
 use serde_json::Value;
 
-use super::probe::run_logged;
-use super::{Log, Words, user_home};
+use super::probe::{DEADLINE, FIRST_RUN, run_logged};
+use super::{Log, Words, node_just_provisioned, user_home};
 use crate::features::backend;
 
 /// How long the bridge has to answer a status check.
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often the health check asks the bridge while the dev server starts.
+const HEALTH_POLL: Duration = Duration::from_millis(250);
+
+/// The dev server the app started, kept so Settings and app quit can stop it.
+static SPAWNED: Mutex<Option<Child>> = Mutex::new(None);
+/// A launch is spawning or waiting for its bridge.
+static LAUNCHING: AtomicBool = AtomicBool::new(false);
+/// Why the last launch failed, until the next launch, stop or live bridge.
+static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 
 /// Pi's global `mcp.json` has an enabled `langcore-live2d` server.
 pub fn registered(mcp_json: &str) -> bool {
@@ -39,6 +53,19 @@ pub fn server_line(list: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What the studio dev server is doing, as Settings shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevServerStatus {
+    /// The bridge answers on the pinned port; `owned` means this app spawned it.
+    Running { pid: Option<u32>, owned: bool },
+    /// This app is spawning it or waiting for its bridge.
+    Launching,
+    /// Nothing answers on the pinned port.
+    Offline,
+    /// The last launch failed, with a short reason.
+    Failed(String),
+}
+
 /// What Settings shows about the Live2D integration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live2dStatus {
@@ -50,6 +77,8 @@ pub struct Live2dStatus {
     pub connected: bool,
     /// The bridge's decoded `GET /api/agent/status` answer, when it answers.
     pub bridge: Option<BridgeStatus>,
+    /// The studio dev server's lifecycle state.
+    pub dev_server: DevServerStatus,
 }
 
 /// The bridge's answer decoded when the response is a 2xx with a valid status
@@ -75,6 +104,68 @@ fn fetch_bridge(base_url: &str) -> Option<BridgeStatus> {
     bridge_answer(code, &body)
 }
 
+/// A status check's state precedence: a live bridge wins, then a launch in
+/// progress, then the last failure, else offline.
+fn dev_server_status(
+    bridge_online: bool,
+    launching: bool,
+    failure: Option<&str>,
+    owned_pid: Option<u32>,
+    persisted_pid: Option<u32>,
+) -> DevServerStatus {
+    if bridge_online {
+        DevServerStatus::Running {
+            pid: owned_pid.or(persisted_pid),
+            owned: owned_pid.is_some(),
+        }
+    } else if launching {
+        DevServerStatus::Launching
+    } else if let Some(reason) = failure {
+        DevServerStatus::Failed(reason.to_string())
+    } else {
+        DevServerStatus::Offline
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitError {
+    Exited,
+    TimedOut,
+}
+
+/// Polls `fetch` until it answers, the process stops (`running` is false), or
+/// `deadline` passes.
+fn wait_for_bridge(
+    base_url: &str,
+    deadline: Duration,
+    poll_every: Duration,
+    mut fetch: impl FnMut(&str) -> Option<BridgeStatus>,
+    mut running: impl FnMut() -> bool,
+) -> Result<BridgeStatus, WaitError> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = fetch(base_url) {
+            return Ok(status);
+        }
+        if !running() {
+            return Err(WaitError::Exited);
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= deadline {
+            return Err(WaitError::TimedOut);
+        }
+        std::thread::sleep(poll_every.min(deadline - elapsed));
+    }
+}
+
+fn health_deadline(node_provisioned: bool) -> Duration {
+    if node_provisioned {
+        FIRST_RUN
+    } else {
+        DEADLINE
+    }
+}
+
 /// Blocking: looks for the studio folder, Pi's registration and the bridge.
 pub fn status() -> Live2dStatus {
     let studio = studio_folder(&user_home());
@@ -82,11 +173,26 @@ pub fn status() -> Live2dStatus {
         .join("scripts")
         .join("agent-mcp-server.mjs")
         .is_file();
+    let bridge = fetch_bridge(DEFAULT_BRIDGE_URL);
+    if bridge.is_some() {
+        clear_failure();
+    }
+    let owned_pid = spawned_pid();
+    let persisted_pid = persisted_pid();
+    let failure = failure();
+    let dev_server = dev_server_status(
+        bridge.is_some(),
+        LAUNCHING.load(Ordering::Acquire),
+        failure.as_deref(),
+        owned_pid,
+        persisted_pid,
+    );
     Live2dStatus {
         studio,
         studio_ready,
         connected: is_registered(&pi_rpc::resolve_homes().agent),
-        bridge: fetch_bridge(DEFAULT_BRIDGE_URL),
+        bridge,
+        dev_server,
     }
 }
 
@@ -159,6 +265,269 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
     }
 }
 
+// ── Studio dev server lifecycle ────────────────────────────────────────────
+
+fn save_state_in(dir: &Path, state: &DevServerState) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let text = encode_dev_server_state(state).map_err(|e| e.to_string())?;
+    std::fs::write(dev_server_state_path(dir), text).map_err(|e| e.to_string())
+}
+
+fn load_state_in(dir: &Path) -> Option<DevServerState> {
+    let text = std::fs::read_to_string(dev_server_state_path(dir)).ok()?;
+    parse_dev_server_state(&text)
+}
+
+fn clear_state_in(dir: &Path) {
+    let _ = std::fs::remove_file(dev_server_state_path(dir));
+}
+
+fn save_state(dir: &Path, state: &DevServerState, words: &Words) -> Result<(), String> {
+    save_state_in(dir, state).map_err(|e| {
+        let path = dev_server_state_path(dir);
+        format!("{} {}: {e}", words.error_write_into, path.display())
+    })
+}
+
+fn clear_state() {
+    if let Some(dir) = crate::shared::data_dir::app() {
+        clear_state_in(&dir);
+    }
+}
+
+fn set_failure(reason: String) {
+    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+}
+
+fn clear_failure() {
+    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn failure() -> Option<String> {
+    LAST_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Whether `pid` is a process of this computer that still runs.
+fn process_exists(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), ProcessRefreshKind::new());
+    system.process(pid).is_some()
+}
+
+/// The pid of the dev server this app spawned while it still runs; a child
+/// that ended is reaped and its stale persisted state cleared.
+fn spawned_pid() -> Option<u32> {
+    let mut guard = SPAWNED.lock().unwrap_or_else(|e| e.into_inner());
+    let exited = matches!(guard.as_mut()?.try_wait(), Ok(Some(_)));
+    if exited {
+        *guard = None;
+        drop(guard);
+        clear_state();
+        None
+    } else {
+        guard.as_ref().map(|child| child.id())
+    }
+}
+
+/// The pid in the app's persisted state when it still runs on the pinned port.
+fn persisted_pid() -> Option<u32> {
+    let dir = crate::shared::data_dir::app()?;
+    let state = load_state_in(&dir)?;
+    (state.port == DEFAULT_PORT && process_exists(state.pid)).then_some(state.pid)
+}
+
+/// Stops the child this app spawned, with its process group on Unix and its
+/// process tree on Windows; whether there was one.
+fn stop_spawned() -> bool {
+    let child = SPAWNED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match child {
+        Some(mut child) => {
+            pi_rpc::kill_tree(&mut child);
+            true
+        }
+        None => false,
+    }
+}
+
+struct LaunchGuard;
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        LAUNCHING.store(false, Ordering::Release);
+    }
+}
+
+fn launch_inner(log: &Log, words: &Words) -> Result<(), String> {
+    if fetch_bridge(DEFAULT_BRIDGE_URL).is_some() {
+        log(words.live2d_server_already.clone());
+        return Ok(());
+    }
+    let data_dir = crate::shared::data_dir::app().ok_or_else(|| words.no_data_dir.clone())?;
+    if let Some(state) = load_state_in(&data_dir)
+        && state.port == DEFAULT_PORT
+        && process_exists(state.pid)
+    {
+        log(words.live2d_server_already.clone());
+        let deadline = health_deadline(node_just_provisioned());
+        return match wait_for_bridge(
+            DEFAULT_BRIDGE_URL,
+            deadline,
+            HEALTH_POLL,
+            fetch_bridge,
+            || process_exists(state.pid),
+        ) {
+            Ok(_) => {
+                log(format!(
+                    "{} {DEFAULT_BRIDGE_URL}.",
+                    words.live2d_server_ready
+                ));
+                Ok(())
+            }
+            Err(WaitError::Exited) => {
+                clear_state();
+                Err(words.live2d_server_exited.clone())
+            }
+            Err(WaitError::TimedOut) => Err(words.live2d_server_timeout.clone()),
+        };
+    }
+    let studio = studio_folder(&user_home());
+    if !studio
+        .join("scripts")
+        .join("agent-mcp-server.mjs")
+        .is_file()
+    {
+        return Err(format!(
+            "{} {}.",
+            words.live2d_studio_missing,
+            studio.display()
+        ));
+    }
+    let server = dev_server(&studio, DEFAULT_PORT);
+    let npm = pi_rpc::find_program(&server.argv.program)
+        .or_else(|| pi_rpc::find_program("npm"))
+        .ok_or_else(|| words.live2d_server_npm_missing.clone())?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("{} {}: {e}", words.error_create, data_dir.display()))?;
+    let log_path = dev_server_log_path(&data_dir);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .map_err(|e| format!("{} {}: {e}", words.error_write_into, log_path.display()))?;
+    let errors = file
+        .try_clone()
+        .map_err(|e| format!("{} {}: {e}", words.error_write_into, log_path.display()))?;
+    log(format!(
+        "{} {} ({})…",
+        words.live2d_server_starting,
+        studio.display(),
+        server.argv.args.join(" ")
+    ));
+    let mut command = pi_rpc::command(&npm);
+    command
+        .args(&server.argv.args)
+        .current_dir(&server.cwd)
+        .env("PATH", pi_rpc::child_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::from(errors));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let child = command
+        .spawn()
+        .map_err(|e| format!("{} {e}", words.live2d_server_spawn_failed))?;
+    pi_rpc::contain(&child);
+    let pid = child.id();
+    *SPAWNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    let state = DevServerState {
+        pid,
+        port: DEFAULT_PORT,
+    };
+    if let Err(error) = save_state(&data_dir, &state, words) {
+        stop_spawned();
+        return Err(error);
+    }
+    log(format!(
+        "{} {} (pid {pid}).",
+        words.live2d_server_started,
+        log_path.display()
+    ));
+    let deadline = health_deadline(node_just_provisioned());
+    match wait_for_bridge(
+        DEFAULT_BRIDGE_URL,
+        deadline,
+        HEALTH_POLL,
+        fetch_bridge,
+        || spawned_pid().is_some(),
+    ) {
+        Ok(_) => {
+            log(format!(
+                "{} {DEFAULT_BRIDGE_URL}.",
+                words.live2d_server_ready
+            ));
+            Ok(())
+        }
+        Err(WaitError::Exited) => {
+            stop_spawned();
+            clear_state_in(&data_dir);
+            Err(words.live2d_server_exited.clone())
+        }
+        Err(WaitError::TimedOut) => {
+            stop_spawned();
+            clear_state_in(&data_dir);
+            Err(words.live2d_server_timeout.clone())
+        }
+    }
+}
+
+/// Starts the studio dev server on its pinned port when it is not already
+/// answering, and waits for its bridge to answer within the health deadline.
+pub fn launch(log: &Log, words: &Words) -> Result<(), String> {
+    if LAUNCHING.swap(true, Ordering::AcqRel) {
+        return Err(words.live2d_server_launching.clone());
+    }
+    let _guard = LaunchGuard;
+    clear_failure();
+    let result = launch_inner(log, words);
+    match &result {
+        Ok(()) => clear_failure(),
+        Err(reason) => set_failure(reason.clone()),
+    }
+    result
+}
+
+/// Stops the dev server this app spawned from Settings.
+pub fn stop(log: &Log, words: &Words) -> Result<(), String> {
+    log(words.live2d_server_stopping.clone());
+    let stopped = stop_spawned();
+    clear_state();
+    clear_failure();
+    if stopped {
+        log(words.live2d_server_stopped.clone());
+        Ok(())
+    } else {
+        Err(words.live2d_server_not_running.clone())
+    }
+}
+
+/// The app is quitting: stops the child this app spawned and forgets its state.
+pub fn shutdown() {
+    LAUNCHING.store(false, Ordering::Release);
+    stop_spawned();
+    clear_state();
+    clear_failure();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +555,105 @@ mod tests {
         );
         assert_eq!(server_line("No MCP servers configured."), None);
         assert_eq!(server_line("maestro: connected, 10 tools"), None);
+    }
+
+    #[test]
+    fn dev_server_state_file_persists_pid_and_port_in_the_app_data_dir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = DevServerState {
+            pid: 4321,
+            port: DEFAULT_PORT,
+        };
+        save_state_in(dir.path(), &state).expect("state saved");
+        let path = dev_server_state_path(dir.path());
+        assert!(path.starts_with(dir.path()));
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("live2d-dev-server.json")
+        );
+        assert_eq!(load_state_in(dir.path()), Some(state));
+        clear_state_in(dir.path());
+        assert_eq!(load_state_in(dir.path()), None);
+        std::fs::write(&path, "not json").expect("garbage written");
+        assert_eq!(load_state_in(dir.path()), None);
+        std::fs::write(&path, r#"{"pid":0,"port":5173}"#).expect("invalid written");
+        assert_eq!(load_state_in(dir.path()), None);
+    }
+
+    #[test]
+    fn health_deadlines_follow_the_probe_deadline_and_the_first_run() {
+        assert_eq!(health_deadline(false), DEADLINE);
+        assert_eq!(health_deadline(true), FIRST_RUN);
+        assert_eq!(DEADLINE, Duration::from_secs(20));
+        assert_eq!(FIRST_RUN, Duration::from_secs(120));
+        assert!(health_deadline(true) > health_deadline(false));
+    }
+
+    #[test]
+    fn health_check_polls_until_the_bridge_answers_or_the_deadline_expires() {
+        let attempts = std::cell::Cell::new(0);
+        let answer = wait_for_bridge(
+            "http://127.0.0.1:5173",
+            Duration::from_secs(1),
+            Duration::from_millis(1),
+            |_| {
+                attempts.set(attempts.get() + 1);
+                (attempts.get() >= 3).then(BridgeStatus::default)
+            },
+            || true,
+        );
+        assert_eq!(answer, Ok(BridgeStatus::default()));
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(
+            wait_for_bridge(
+                "http://127.0.0.1:5173",
+                Duration::from_millis(15),
+                Duration::from_millis(2),
+                |_| None,
+                || true,
+            ),
+            Err(WaitError::TimedOut)
+        );
+        assert_eq!(
+            wait_for_bridge(
+                "http://127.0.0.1:5173",
+                Duration::from_secs(1),
+                Duration::from_millis(2),
+                |_| None,
+                || false,
+            ),
+            Err(WaitError::Exited)
+        );
+    }
+
+    #[test]
+    fn dev_server_status_prefers_a_live_bridge_then_launching_then_failure() {
+        assert_eq!(
+            dev_server_status(true, true, Some("stale"), Some(42), Some(99)),
+            DevServerStatus::Running {
+                pid: Some(42),
+                owned: true,
+            }
+        );
+        assert_eq!(
+            dev_server_status(true, false, None, None, Some(99)),
+            DevServerStatus::Running {
+                pid: Some(99),
+                owned: false,
+            }
+        );
+        assert_eq!(
+            dev_server_status(false, true, Some("old"), None, None),
+            DevServerStatus::Launching
+        );
+        assert_eq!(
+            dev_server_status(false, false, Some("boom"), None, None),
+            DevServerStatus::Failed("boom".into())
+        );
+        assert_eq!(
+            dev_server_status(false, false, None, None, None),
+            DevServerStatus::Offline
+        );
     }
 
     #[test]

@@ -399,6 +399,7 @@ pub fn install_node(log: &Log, words: &Words) -> Result<(), String> {
     }
     fs::rename(&root, &target)
         .map_err(|e| format!("{} {}: {e}", words.node_cant_move, target.display()))?;
+    super::mark_node_provisioned();
     log(format!(
         "Node.js {version} {} {}.",
         words.installed_in,

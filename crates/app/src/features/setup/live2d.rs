@@ -15,9 +15,9 @@ use gentle_core::live2d::{
     avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
     encode_open_window_on_start, mcp_add_argv, parse_dev_server_state, parse_mirror_enabled,
-    parse_open_window_on_start, parse_status, pet_client_age_seconds, pet_url_on_port,
-    should_autostart_dev_server, should_open_avatar_window, state_body, state_url, status_url,
-    studio_folder,
+    parse_open_window_on_start, parse_status, perform_body, perform_url, pet_client_age_seconds,
+    pet_url_on_port, should_autostart_dev_server, should_open_avatar_window, state_body, state_url,
+    status_url, studio_folder,
 };
 use serde_json::Value;
 
@@ -29,6 +29,8 @@ use crate::features::backend;
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the bridge has to accept a mirrored session state.
 const STATE_TIMEOUT: Duration = Duration::from_millis(800);
+/// How long the bridge has to accept a mirrored speech performance.
+const PERFORM_TIMEOUT: Duration = Duration::from_millis(800);
 /// How often the health check asks the bridge while the dev server starts.
 const HEALTH_POLL: Duration = Duration::from_millis(250);
 
@@ -411,6 +413,16 @@ pub fn session_closed() {
     mirror(AvatarState::Idle);
 }
 
+/// Mirrors push-to-talk listening (T8/S7) through the same gate as session
+/// state: `true` while the user records, `false` back to idle.
+pub fn mirror_listening(listening: bool) {
+    mirror(if listening {
+        AvatarState::Listening
+    } else {
+        AvatarState::Idle
+    });
+}
+
 /// Fire-and-forget state mirroring: never blocks or fails a session. Failures
 /// are logged only.
 pub fn mirror(state: AvatarState) {
@@ -472,6 +484,56 @@ fn post_state(state: AvatarState) {
                 state.as_str()
             );
         }
+    }
+}
+
+/// Mirrors a spoken reply so the avatar's mouth moves with the audio (T9/S7):
+/// fire-and-forget, gated like state mirroring, failures logged only. Audio
+/// playback never waits for this.
+pub fn mirror_perform(text: &str, duration_sec: f64) {
+    if cfg!(test) || text.trim().is_empty() || !(duration_sec.is_finite() && duration_sec > 0.0) {
+        return;
+    }
+    let send = should_mirror(
+        mirror_enabled(),
+        is_registered(&pi_rpc::resolve_homes().agent),
+    );
+    if !send {
+        return;
+    }
+    let text = text.to_owned();
+    if let Err(error) = std::thread::Builder::new()
+        .name("nova-live2d-perform".into())
+        .spawn(move || post_perform(&text, duration_sec))
+    {
+        eprintln!("nova: couldn't start the live2d speech mirror: {error}");
+    }
+}
+
+fn post_perform(text: &str, duration_sec: f64) {
+    if fetch_bridge(DEFAULT_BRIDGE_URL).is_none() {
+        eprintln!("nova: live2d bridge isn't reachable; skipping avatar speech");
+        return;
+    }
+    let agent: ureq::Agent = crate::shared::http::config()
+        .http_status_as_error(false)
+        .timeout_global(Some(PERFORM_TIMEOUT))
+        .build()
+        .into();
+    let body = serde_json::to_string(&perform_body(text, duration_sec)).unwrap_or_default();
+    let result = agent
+        .post(&perform_url(DEFAULT_BRIDGE_URL))
+        .content_type("application/json")
+        .send(body);
+    match result {
+        Ok(mut response) => {
+            let code = response.status().as_u16();
+            let _ = response.body_mut().read_to_string();
+            if !(200..300).contains(&code) {
+                eprintln!("nova: live2d bridge speech answered HTTP {code}");
+            }
+        }
+        Err(error) => eprintln!("nova: live2d bridge speech failed: {error}"),
     }
 }
 

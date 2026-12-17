@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 use super::{elevenlabs, is_recording, kokoro, player, push_to_talk};
-use crate::features::waifu;
+use crate::features::{setup::live2d, waifu};
 
 struct Job {
     generation: u64,
@@ -200,7 +200,12 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
                     return;
                 }
                 // The mouth opens with the audio, not through the fetch.
-                open_mouth(elevenlabs::envelope_frame_ms(), &samples);
+                open_mouth(
+                    text,
+                    elevenlabs::envelope_frame_ms(),
+                    &samples,
+                    gentle_core::voice::elevenlabs::SAMPLE_RATE,
+                );
                 if cancelled() {
                     return;
                 }
@@ -225,7 +230,12 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
     let tts = kokoro::KokoroTTS::new();
     let played = tts.speak_with_cancel(text, cancelled, |samples| {
         // Synthesis just finished: open the mouth together with the audio.
-        open_mouth(kokoro::envelope_frame_ms(), samples);
+        open_mouth(
+            text,
+            kokoro::envelope_frame_ms(),
+            samples,
+            gentle_core::voice::SAMPLE_RATE,
+        );
     });
     if let Err(err) = played
         && !cancelled()
@@ -235,10 +245,13 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
 }
 
 /// Speaking plus its real amplitude timeline: the same frame/hop window for
-/// both voices, measured at each one's sample rate.
-fn open_mouth(frame_ms: u64, samples: &[f32]) {
+/// both voices, measured at each one's sample rate. Also asks the Live2D
+/// avatar to move its mouth for the same text and duration (never blocking).
+fn open_mouth(text: &str, frame_ms: u64, samples: &[f32], sample_rate: u32) {
     waifu::set_speaking(true);
     waifu::set_speech_envelope(frame_ms, kokoro::frame_levels(samples));
+    let duration_sec = gentle_core::live2d::speech_duration_sec(samples.len(), sample_rate);
+    live2d::mirror_perform(text, duration_sec);
 }
 
 #[cfg(test)]

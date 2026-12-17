@@ -186,6 +186,11 @@ pub fn state_url(bridge_url: &str) -> String {
     format!("{}/api/agent/state", bridge_base(bridge_url))
 }
 
+/// `POST <bridge>/api/agent/perform`.
+pub fn perform_url(bridge_url: &str) -> String {
+    format!("{}/api/agent/perform", bridge_base(bridge_url))
+}
+
 /// `<bridge>/?mode=pet&character=<character>`: the studio's character-only view
 /// without the Studio UI overlay. Trailing slashes are trimmed like
 /// [`status_url`].
@@ -205,6 +210,7 @@ pub fn pet_url_on_port(port: u16, character: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarState {
     Idle,
+    Listening,
     Thinking,
     Speaking,
 }
@@ -213,15 +219,45 @@ impl AvatarState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Idle => "idle",
+            Self::Listening => "listening",
             Self::Thinking => "thinking",
             Self::Speaking => "speaking",
         }
     }
 }
 
+/// The expression the avatar wears while a state is active, or `None` to
+/// keep the pack's default.
+pub fn state_expression(state: AvatarState) -> Option<&'static str> {
+    match state {
+        AvatarState::Idle | AvatarState::Listening => None,
+        AvatarState::Thinking => Some("focused"),
+        AvatarState::Speaking => Some("happy"),
+    }
+}
+
 /// The JSON body for `POST /api/agent/state`.
 pub fn state_body(state: AvatarState) -> Value {
-    json!({"state": state.as_str()})
+    match state_expression(state) {
+        Some(expression) => json!({"state": state.as_str(), "expression": expression}),
+        None => json!({"state": state.as_str()}),
+    }
+}
+
+/// The JSON body for `POST /api/agent/perform` with a text-only speech clip
+/// whose visemes the studio derives from `text` over `duration_sec`.
+pub fn perform_body(text: &str, duration_sec: f64) -> Value {
+    json!({"speech": {"text": text, "durationSec": duration_sec}})
+}
+
+/// Estimated seconds of speech audio from its sample count and sample rate,
+/// rounded to whole milliseconds; an unknown rate estimates nothing.
+pub fn speech_duration_sec(sample_count: usize, sample_rate: u32) -> f64 {
+    if sample_rate == 0 {
+        return 0.0;
+    }
+    let ms = (sample_count as f64 * 1_000.0 / f64::from(sample_rate)).round();
+    ms / 1_000.0
 }
 
 /// The avatar state an RPC event asks for, or `None` when the event does not
@@ -551,19 +587,65 @@ mod tests {
             "http://127.0.0.1:5173/api/agent/state"
         );
         assert_eq!(AvatarState::Idle.as_str(), "idle");
+        assert_eq!(AvatarState::Listening.as_str(), "listening");
         assert_eq!(AvatarState::Thinking.as_str(), "thinking");
         assert_eq!(AvatarState::Speaking.as_str(), "speaking");
         assert_eq!(
             state_body(AvatarState::Idle),
-            serde_json::json!({"state": "idle"})
+            serde_json::json!({"state": "idle"}),
+            "idle keeps the pack's default expression"
+        );
+        assert_eq!(
+            state_body(AvatarState::Listening),
+            serde_json::json!({"state": "listening"})
         );
         assert_eq!(
             state_body(AvatarState::Thinking),
-            serde_json::json!({"state": "thinking"})
+            serde_json::json!({"state": "thinking", "expression": "focused"})
         );
         assert_eq!(
             state_body(AvatarState::Speaking),
-            serde_json::json!({"state": "speaking"})
+            serde_json::json!({"state": "speaking", "expression": "happy"})
+        );
+    }
+
+    #[test]
+    fn each_avatar_state_maps_to_its_bridge_expression() {
+        assert_eq!(state_expression(AvatarState::Idle), None);
+        assert_eq!(state_expression(AvatarState::Listening), None);
+        assert_eq!(state_expression(AvatarState::Thinking), Some("focused"));
+        assert_eq!(state_expression(AvatarState::Speaking), Some("happy"));
+    }
+
+    #[test]
+    fn the_perform_post_builds_the_speech_body_the_bridge_expects() {
+        assert_eq!(
+            perform_url("http://127.0.0.1:5173/"),
+            "http://127.0.0.1:5173/api/agent/perform"
+        );
+        assert_eq!(
+            perform_url("http://127.0.0.1:5173"),
+            "http://127.0.0.1:5173/api/agent/perform"
+        );
+        assert_eq!(
+            perform_body("Hola, ¿cómo estás?", 1.5),
+            serde_json::json!({
+                "speech": {"text": "Hola, ¿cómo estás?", "durationSec": 1.5}
+            })
+        );
+    }
+
+    #[test]
+    fn the_speech_duration_is_estimated_from_the_audio_length_and_rate() {
+        assert_eq!(speech_duration_sec(24_000, 24_000), 1.0);
+        assert_eq!(speech_duration_sec(12_000, 24_000), 0.5);
+        assert_eq!(speech_duration_sec(22_050, 22_050), 1.0);
+        assert_eq!(speech_duration_sec(1_000, 24_000), 0.042);
+        assert_eq!(speech_duration_sec(0, 24_000), 0.0);
+        assert_eq!(
+            speech_duration_sec(24_000, 0),
+            0.0,
+            "an unknown rate cannot invent a duration"
         );
     }
 

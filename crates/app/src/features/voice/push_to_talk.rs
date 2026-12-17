@@ -278,6 +278,7 @@ impl Voice {
         match self.machine.handle(event) {
             HotkeyAction::Start => {
                 waifu::set_listening(true);
+                crate::features::setup::live2d::mirror_listening(true);
                 // Hard stop any ongoing speech/pending synthesis first, and
                 // snapshot the target session + mode at recording start.
                 super::set_recording(true);
@@ -300,6 +301,7 @@ impl Voice {
                         // idle and a later press can start again.
                         self.machine.start_failed();
                         waifu::set_listening(false);
+                        crate::features::setup::live2d::mirror_listening(false);
                     }
                 }
             }
@@ -314,6 +316,7 @@ impl Voice {
                 // Its cap timer, if any, is now stale.
                 disarm_cap();
                 waifu::set_listening(false);
+                crate::features::setup::live2d::mirror_listening(false);
             }
             HotkeyAction::Ignore => {}
         }

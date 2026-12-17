@@ -25,6 +25,11 @@ pub const DEV_SERVER_LOG_FILE: &str = "live2d-dev-server.log";
 /// The app settings key that enables mirroring agent session state (off when
 /// absent, false or unreadable).
 pub const MIRROR_SETTINGS_KEY: &str = "live2dMirrorSessionState";
+/// The app settings key that opens the avatar window when Nova starts (on when
+/// absent, unreadable or anything but a literal `false`).
+pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
+/// The character the avatar window opens with.
+pub const CHARACTER_ID: &str = "shuangxian";
 /// The description the agent's `mcp list` shows for this server.
 pub const DESCRIPTION: &str = "LangCore Live2D Studio avatar: link the assistant to a Live2D character \
 (switch characters, set expressions and state, and perform clips) through the studio's Agent \
@@ -178,6 +183,18 @@ pub fn state_url(bridge_url: &str) -> String {
     format!("{}/api/agent/state", bridge_base(bridge_url))
 }
 
+/// `<bridge>/?mode=pet&char=<character>`: the studio's character-only view
+/// without the Studio UI overlay. Trailing slashes are trimmed like
+/// [`status_url`].
+pub fn pet_url(bridge_url: &str, character: &str) -> String {
+    format!("{}/?mode=pet&char={character}", bridge_base(bridge_url))
+}
+
+/// [`pet_url`] on the local studio port.
+pub fn pet_url_on_port(port: u16, character: &str) -> String {
+    pet_url(&format!("http://127.0.0.1:{port}"), character)
+}
+
 /// What the avatar is doing, as the studio's Agent Driver bridge names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarState {
@@ -243,6 +260,27 @@ pub fn parse_mirror_enabled(settings_json: &str) -> bool {
 
 /// The settings value written under [`MIRROR_SETTINGS_KEY`].
 pub fn encode_mirror_enabled(enabled: bool) -> Value {
+    Value::Bool(enabled)
+}
+
+/// Whether Nova should open the avatar window as it starts: the integration
+/// is registered, the user kept the toggle on, and this process has not
+/// opened it yet.
+pub fn should_open_avatar_window(registered: bool, toggle_on: bool, already_opened: bool) -> bool {
+    registered && toggle_on && !already_opened
+}
+
+/// Whether the persisted app settings JSON opens the avatar window on startup:
+/// on unless the setting is a literal `false`.
+pub fn parse_open_window_on_start(settings_json: &str) -> bool {
+    serde_json::from_str::<Value>(settings_json)
+        .ok()
+        .and_then(|value| value.get(OPEN_WINDOW_SETTINGS_KEY).and_then(Value::as_bool))
+        .unwrap_or(true)
+}
+
+/// The settings value written under [`OPEN_WINDOW_SETTINGS_KEY`].
+pub fn encode_open_window_on_start(enabled: bool) -> Value {
     Value::Bool(enabled)
 }
 
@@ -604,5 +642,59 @@ mod tests {
         assert!(parse_mirror_enabled(r#"{"live2dMirrorSessionState":true}"#));
         assert_eq!(encode_mirror_enabled(true), serde_json::json!(true));
         assert_eq!(encode_mirror_enabled(false), serde_json::json!(false));
+    }
+
+    #[test]
+    fn the_pet_url_opens_the_character_view_without_the_studio_ui() {
+        assert_eq!(CHARACTER_ID, "shuangxian");
+        assert_eq!(
+            pet_url("http://127.0.0.1:5173", CHARACTER_ID),
+            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+        );
+        assert_eq!(
+            pet_url("http://127.0.0.1:5173/", CHARACTER_ID),
+            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+        );
+        assert_eq!(
+            pet_url_on_port(DEFAULT_PORT, CHARACTER_ID),
+            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+        );
+        assert_eq!(
+            pet_url_on_port(5181, "seria"),
+            "http://127.0.0.1:5181/?mode=pet&char=seria"
+        );
+    }
+
+    #[test]
+    fn the_avatar_window_opens_only_when_registered_toggled_on_and_not_opened_yet() {
+        assert!(should_open_avatar_window(true, true, false));
+        for (registered, toggle, opened) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            assert!(!should_open_avatar_window(registered, toggle, opened));
+        }
+    }
+
+    #[test]
+    fn the_open_window_toggle_defaults_on_and_only_a_literal_false_disables_it() {
+        assert!(parse_open_window_on_start("{}"));
+        assert!(parse_open_window_on_start("not json"));
+        assert!(parse_open_window_on_start(
+            r#"{"live2dOpenWindowOnStart":true}"#
+        ));
+        assert!(parse_open_window_on_start(
+            r#"{"live2dOpenWindowOnStart":"false"}"#
+        ));
+        assert!(parse_open_window_on_start(
+            r#"{"live2dOpenWindowOnStart":0}"#
+        ));
+        assert!(!parse_open_window_on_start(
+            r#"{"live2dOpenWindowOnStart":false}"#
+        ));
+        assert_eq!(encode_open_window_on_start(true), serde_json::json!(true));
+        assert_eq!(encode_open_window_on_start(false), serde_json::json!(false));
     }
 }

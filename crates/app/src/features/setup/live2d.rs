@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gentle_core::live2d::{
-    AvatarState, BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerLaunch, DevServerState,
-    MIRROR_SETTINGS_KEY, SERVER, avatar_state_for_rpc_event, dev_server, dev_server_launch,
-    dev_server_log_path, dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
-    mcp_add_argv, parse_dev_server_state, parse_mirror_enabled, parse_status,
-    should_autostart_dev_server, state_body, state_url, status_url, studio_folder,
+    AvatarState, BridgeStatus, CHARACTER_ID, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerLaunch,
+    DevServerState, MIRROR_SETTINGS_KEY, OPEN_WINDOW_SETTINGS_KEY, SERVER,
+    avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
+    dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
+    encode_open_window_on_start, mcp_add_argv, parse_dev_server_state, parse_mirror_enabled,
+    parse_open_window_on_start, parse_status, pet_url_on_port, should_autostart_dev_server,
+    should_open_avatar_window, state_body, state_url, status_url, studio_folder,
 };
 use serde_json::Value;
 
@@ -39,6 +41,8 @@ static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 /// The last session state the mirror considered, so repeated streaming deltas
 /// do not re-check the files or re-post.
 static MIRROR_GATE: Mutex<MirrorGate> = Mutex::new(MirrorGate { last: None });
+/// The avatar window this app process already opened; never a second one.
+static AVATAR_WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
 
 /// One launch at a time; `busy` is what Settings reads as Launching.
 struct SingleFlight {
@@ -342,29 +346,51 @@ fn should_mirror(toggle_on: bool, registered: bool) -> bool {
     toggle_on && registered
 }
 
-/// Whether the user enabled session-state mirroring in the app's own settings
-/// (`<app data dir>/settings.json`, default off).
-pub fn mirror_enabled() -> bool {
-    crate::shared::themes::store_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_some_and(|text| parse_mirror_enabled(&text))
+/// The app's own `settings.json`, when it exists and reads.
+fn settings_json() -> Option<String> {
+    crate::shared::themes::store_path().and_then(|path| std::fs::read_to_string(path).ok())
 }
 
-/// Saves the mirroring toggle in the app's own settings file and forgets the
-/// last mirrored state so the next session event is considered afresh.
-pub fn set_mirror_enabled(enabled: bool) -> std::io::Result<()> {
+/// Writes one key into the app's own `settings.json` through the shared writer.
+fn write_setting(key: &str, value: Value) -> std::io::Result<()> {
     let path = crate::shared::themes::store_path().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "this system has no app data folder",
         )
     })?;
-    crate::shared::themes::write_key(&path, MIRROR_SETTINGS_KEY, encode_mirror_enabled(enabled))?;
+    crate::shared::themes::write_key(&path, key, value)
+}
+
+/// Whether the user enabled session-state mirroring in the app's own settings
+/// (`<app data dir>/settings.json`, default off).
+pub fn mirror_enabled() -> bool {
+    settings_json().is_some_and(|text| parse_mirror_enabled(&text))
+}
+
+/// Saves the mirroring toggle in the app's own settings file and forgets the
+/// last mirrored state so the next session event is considered afresh.
+pub fn set_mirror_enabled(enabled: bool) -> std::io::Result<()> {
+    write_setting(MIRROR_SETTINGS_KEY, encode_mirror_enabled(enabled))?;
     MIRROR_GATE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .reset();
     Ok(())
+}
+
+/// Whether Nova opens the avatar window in the system browser when it starts
+/// (`<app data dir>/settings.json`, default on).
+pub fn open_window_on_start() -> bool {
+    settings_json().is_none_or(|text| parse_open_window_on_start(&text))
+}
+
+/// Saves the avatar-window toggle in the app's own settings file.
+pub fn set_open_window_on_start(enabled: bool) -> std::io::Result<()> {
+    write_setting(
+        OPEN_WINDOW_SETTINGS_KEY,
+        encode_open_window_on_start(enabled),
+    )
 }
 
 /// Mirrors one backend RPC event when it changes the avatar state. Cheap for
@@ -683,10 +709,75 @@ pub fn launch(log: &Log, words: &Words) -> Result<(), String> {
     result
 }
 
+/// `xdg-open` on Linux, `open` on macOS, `start` on Windows: the system's
+/// default browser, without going through the app's browser catalog. The URL
+/// is one argv element; no shell reads it.
+fn browser_command(url: &str) -> std::process::Command {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    }
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    }
+}
+
+/// Opens the studio's character-only view in the system browser.
+fn open_avatar_window() {
+    let url = pet_url_on_port(DEFAULT_PORT, CHARACTER_ID);
+    let result = browser_command(&url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match result {
+        Ok(_) => eprintln!("nova: opened the Live2D avatar window at {url}"),
+        Err(error) => {
+            eprintln!("nova: couldn't open the Live2D avatar window at {url}: {error}")
+        }
+    }
+}
+
+/// Opens the avatar window at most once per app process, and only while the
+/// integration is registered and the Settings toggle is on.
+fn open_avatar_window_once(registered: bool) {
+    let toggle_on = open_window_on_start();
+    let already_opened = AVATAR_WINDOW_OPENED.load(Ordering::Acquire);
+    if !should_open_avatar_window(registered, toggle_on, already_opened) {
+        return;
+    }
+    if AVATAR_WINDOW_OPENED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    open_avatar_window();
+}
+
 /// Once per app process, off the startup path: if the integration is
 /// registered and the studio is present, connect to the dev server when the
 /// bridge answers or start it when it is stopped and no live server is
-/// persisted. Failures are logged only; app startup never waits for this.
+/// persisted. Once the bridge answers, open the avatar window (when registered
+/// and the Settings toggle is on). Failures are logged only; app startup never
+/// waits for this.
 pub fn autostart_on_open() {
     if cfg!(test) {
         return;
@@ -703,18 +794,51 @@ pub fn autostart_on_open() {
                     .is_file();
                 let registered = is_registered(&pi_rpc::resolve_homes().agent);
                 let bridge_online = fetch_bridge(DEFAULT_BRIDGE_URL).is_some();
-                if !should_autostart_dev_server(
+                let persisted = persisted_pid();
+                let log = |line: String| eprintln!("nova: {line}");
+                let words = Words::english();
+                let online = if should_autostart_dev_server(
                     registered,
                     studio_ready,
                     bridge_online,
-                    persisted_pid().is_some(),
+                    persisted.is_some(),
                 ) {
-                    return;
-                }
-                let log = |line: String| eprintln!("nova: {line}");
-                let words = Words::english();
-                if let Err(error) = launch(&log, &words) {
-                    eprintln!("nova: live2d dev server auto-start failed: {error}");
+                    match launch(&log, &words) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            eprintln!("nova: live2d dev server auto-start failed: {error}");
+                            false
+                        }
+                    }
+                } else if bridge_online {
+                    true
+                } else if let Some(pid) = persisted {
+                    // A previous Nova's server is still starting: wait for it
+                    // instead of spawning another one.
+                    let deadline = health_deadline(node_just_provisioned());
+                    match wait_for_bridge(
+                        DEFAULT_BRIDGE_URL,
+                        deadline,
+                        HEALTH_POLL,
+                        fetch_bridge,
+                        || process_exists(pid),
+                    ) {
+                        Ok(_) => true,
+                        Err(WaitError::Exited) => {
+                            clear_state();
+                            eprintln!("nova: live2d dev server exited before its bridge answered");
+                            false
+                        }
+                        Err(WaitError::TimedOut) => {
+                            eprintln!("nova: live2d bridge didn't answer before the deadline");
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                if online {
+                    open_avatar_window_once(registered);
                 }
             });
         if let Err(error) = spawned {

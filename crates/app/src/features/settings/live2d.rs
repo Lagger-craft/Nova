@@ -31,6 +31,8 @@ pub(super) struct Live2d {
     note: Option<(String, bool)>,
     /// Whether session state is mirrored to the studio bridge (off by default).
     mirror: bool,
+    /// Whether Nova opens the avatar window when it starts (on by default).
+    open_window: bool,
     task: Option<Task<()>>,
 }
 
@@ -42,6 +44,7 @@ impl SettingsView {
     /// bridge's status endpoint).
     pub(super) fn refresh_live2d(&mut self, cx: &mut Context<Self>) {
         self.live2d.mirror = live2d::mirror_enabled();
+        self.live2d.open_window = live2d::open_window_on_start();
         self.live2d.task = Some(cx.spawn(async move |this, cx| {
             let status = cx
                 .background_executor()
@@ -129,6 +132,24 @@ impl SettingsView {
                 let message = format!(
                     "{} {error}",
                     language::text(cx, "settings.integrations.live2d.mirror_save_failed")
+                );
+                self.live2d.note = Some((message, false));
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_live2d_open_window(&mut self, on: bool, cx: &mut Context<Self>) {
+        match live2d::set_open_window_on_start(on) {
+            Ok(()) => {
+                self.live2d.open_window = on;
+                self.live2d.note = None;
+            }
+            Err(error) => {
+                self.live2d.open_window = live2d::open_window_on_start();
+                let message = format!(
+                    "{} {error}",
+                    language::text(cx, "settings.integrations.live2d.open_window_save_failed")
                 );
                 self.live2d.note = Some((message, false));
             }
@@ -294,6 +315,15 @@ impl SettingsView {
                     "live2d-mirror-state",
                     self.live2d.mirror,
                     cx.listener(|this, on: &bool, _, cx| this.set_live2d_mirror(*on, cx)),
+                ),
+            ))
+            .child(setting(
+                language::text(cx, "settings.integrations.live2d.open_window"),
+                Some(language::text(cx, "settings.integrations.live2d.open_window_hint").into()),
+                switch(
+                    "live2d-open-window",
+                    self.live2d.open_window,
+                    cx.listener(|this, on: &bool, _, cx| this.set_live2d_open_window(*on, cx)),
                 ),
             ))
             .child(

@@ -362,7 +362,6 @@ impl SettingsView {
         // later (Models / Updates would otherwise wait forever).
         this.page_opened(this.page, cx);
         this.refresh_maestro(cx);
-        live2d::install_quit_hook(cx);
         this.refresh_live2d(cx);
         this.refresh_music(cx);
         this.refresh_tower(cx);

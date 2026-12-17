@@ -16,7 +16,6 @@ use super::{SettingsEvent, SettingsView};
 use crate::features::setup::Words;
 use crate::features::setup::live2d::{self, DevServerStatus, Live2dStatus};
 use crate::shared::{language, ui};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Install output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -37,21 +36,6 @@ pub(super) struct Live2d {
 
 /// What a job does on the background executor.
 type Work = fn(&(dyn Fn(String) + Send + Sync), &Words) -> Result<(), String>;
-
-/// The app-quit hook that stops a Live2D dev server started from Settings is
-/// registered once, detached from the Settings overlay's lifetime.
-static QUIT_HOOK: AtomicBool = AtomicBool::new(false);
-
-pub(super) fn install_quit_hook(cx: &mut Context<SettingsView>) {
-    if QUIT_HOOK.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    App::on_app_quit(cx, |_| {
-        live2d::shutdown();
-        async {}
-    })
-    .detach();
-}
 
 impl SettingsView {
     /// Look at the machine again (Pi's `mcp.json`, the studio folder and the

@@ -21,6 +21,7 @@ pinned to `http://127.0.0.1:5173` (`--strictPort`), MCP registered with
 - **S2** (bridge): "La idea es ocupar el npm run mcp:agent para poder conectarlo con la asistente Nova, Asi le damos una animacion y un \"cuerpo\""
 - **S3** (character): "Como personaje vtuber o pj podriamos utilizar el siguiente: https://github.com/zhangsan-feng/shuangxian-live2d"
 - **S4** (phase order, user choice): "Fase 1 y luego Fase 2" — first connect and test, then plan the Nova integration (Settings section, automatic session state) as a feature document.
+- **S5** (dev server lifecycle): "tiene verificar que el servidor este corriendo, para que no lo abra varias veces cuando cierre nova y lo vuelva abrir. Tambien si esta detenido el servidor lo levante y se conecte"
 
 ## Tasks
 
@@ -30,6 +31,7 @@ pinned to `http://127.0.0.1:5173` (`--strictPort`), MCP registered with
 | T2 | S2, S1 | worker: Settings › Integrations section (mirror `features/settings/maestro.rs`): install (register MCP via `gentle-shell mcp add`), `status` (bridge `GET /api/agent/status` reachable + server in Pi's mcp.json), `test_connection` (parse status JSON: clients, characterId), `disconnect` (`gentle-shell mcp remove`); both locale files + docs/integrations.md | 45b8f24d |
 | T3 | S2, S1 | worker: setup/lifecycle — launch the studio dev server (pinned port, strictPort) when integrating, detect it already running, health check with the 2-minute first-run deadline if node was just provisioned; log file under the app's data dir | 1a9db9ab |
 | T4 | S2 | worker: session-state mirroring (optional, gated behind the integration being enabled) — on session events (thinking while the agent works, speaking while a reply streams) call the bridge `POST /api/agent/state`; never block or fail the session on bridge errors | d5523cf3 |
+| T5 | S5 | worker: independent dev server (remove stop-on-app-quit, keep manual Stop), auto-start on app open when registered + studio present + bridge offline + no live persisted pid (background, log-only, once per process), single-flight launch guard + persisted pid wait so reopening never spawns a duplicate | — |
 
 ## Log
 
@@ -40,3 +42,4 @@ pinned to `http://127.0.0.1:5173` (`--strictPort`), MCP registered with
 - **L5** (T4 surface expansion): the writer asked to add `crates/app/src/features/session/{events.rs,lifecycle.rs,mod.rs}` to the allowed edit surfaces; approved by the parent as a technical routing decision (session transitions are only observable there).
 - **L6** (slice note): the branch accumulated >400 authored changed lines across work-unit commits (T1–T4, ~8.7k lines on `live2d-avatar` since `origin/nova-core`, including pre-existing stacked commits from `assistant-music-memory`); delivery shape (chained PRs) is decided at publishing time, not by this doc.
 - **L7** (verification): full gate green on `live2d-avatar` — `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --locked` (0 failures), `cargo build --release -p nova --locked` ok. Isolated first run (`HOME=$(mktemp -d)`) boots and initializes its data dirs; `gentle-screen` could not drive input (no window manager available to the tool), so in-app visual checks (Settings › Integrations › LangCore Live2D, Launch/Stop, mirroring toggle) remain for the human. `~/.local/bin/nova` replaced with the new release binary (backup `nova.bak-20x47`); `~/.local/share/applications/nova.desktop` → `nova-desktop` → `~/.local/bin/nova` verified, so the desktop launcher now opens the new build.
+- **L8** (T5 request, S5): "tiene verificar que el servidor este corriendo, para que no lo abra varias veces cuando cierre nova y lo vuelva abrir. Tambien si esta detenido el servidor lo levante y se conecte" — make the studio dev server independent of Nova's lifetime (no quit hook), detect it across restarts without spawning a second one, and start it in the background on app open when it is stopped.

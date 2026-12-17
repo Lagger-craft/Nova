@@ -112,6 +112,41 @@ pub struct DevServerState {
     pub port: u16,
 }
 
+/// Whether Nova should start the studio dev server as it opens: the
+/// integration is registered, the studio is there, the bridge isn't answering
+/// and no live dev server was persisted by a previous Nova.
+pub fn should_autostart_dev_server(
+    registered: bool,
+    studio_ready: bool,
+    bridge_online: bool,
+    persisted_pid_running: bool,
+) -> bool {
+    registered && studio_ready && !bridge_online && !persisted_pid_running
+}
+
+/// What a launch should do before spawning: a live bridge wins, then a
+/// persisted server still starting gets waited on, else spawn a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevServerLaunch {
+    AlreadyRunning,
+    WaitForExisting(u32),
+    Spawn,
+}
+
+/// The launch plan for the bridge state and the persisted pid that still runs.
+pub fn dev_server_launch(
+    bridge_online: bool,
+    persisted_pid_running: Option<u32>,
+) -> DevServerLaunch {
+    if bridge_online {
+        DevServerLaunch::AlreadyRunning
+    } else if let Some(pid) = persisted_pid_running {
+        DevServerLaunch::WaitForExisting(pid)
+    } else {
+        DevServerLaunch::Spawn
+    }
+}
+
 /// Where the app keeps the dev server state in its own data folder.
 pub fn dev_server_state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(DEV_SERVER_STATE_FILE)
@@ -521,6 +556,38 @@ mod tests {
         assert_eq!(map("agent_settled", None, None, None), Some(Idle));
         assert_eq!(map("message_start", None, None, None), None);
         assert_eq!(map("something_else", None, None, None), None);
+    }
+
+    #[test]
+    fn autostart_needs_registration_studio_offline_bridge_and_no_existing_pid() {
+        assert!(should_autostart_dev_server(true, true, false, false));
+        for (registered, studio, bridge, persisted) in [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+        ] {
+            assert!(!should_autostart_dev_server(
+                registered, studio, bridge, persisted
+            ));
+        }
+    }
+
+    #[test]
+    fn launch_waits_for_an_existing_or_starting_server_instead_of_spawning() {
+        assert_eq!(
+            dev_server_launch(true, None),
+            DevServerLaunch::AlreadyRunning
+        );
+        assert_eq!(
+            dev_server_launch(true, Some(42)),
+            DevServerLaunch::AlreadyRunning
+        );
+        assert_eq!(
+            dev_server_launch(false, Some(42)),
+            DevServerLaunch::WaitForExisting(42)
+        );
+        assert_eq!(dev_server_launch(false, None), DevServerLaunch::Spawn);
     }
 
     #[test]

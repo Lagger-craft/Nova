@@ -297,7 +297,6 @@ pub struct Words {
     live2d_server_stopping: String,
     live2d_server_stopped: String,
     live2d_server_not_running: String,
-    live2d_server_launching: String,
     tower_no_package: String,
     tower_no_package_in: String,
     tower_already_there: String,
@@ -547,7 +546,6 @@ impl Words {
             live2d_server_stopping: text("setup.live2d.server_stopping"),
             live2d_server_stopped: text("setup.live2d.server_stopped"),
             live2d_server_not_running: text("setup.live2d.server_not_running"),
-            live2d_server_launching: text("setup.live2d.server_launching"),
             tower_no_package: text("setup.tower.no_package"),
             tower_no_package_in: text("setup.tower.no_package_in"),
             tower_already_there: text("setup.tower.already_there"),
@@ -672,6 +670,9 @@ pub fn apply_toolchain_path() {
         }
     }
     pi_rpc::set_extra_path(dirs);
+    // `main` calls this on the startup path before the window opens; the
+    // Live2D dev server check runs in the background, once per app process.
+    live2d::autostart_on_open();
 }
 
 /// Node.js was provisioned into the app's toolchain during this run. Its first

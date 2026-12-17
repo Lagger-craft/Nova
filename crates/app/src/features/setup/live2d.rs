@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gentle_core::live2d::{
-    AvatarState, BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerState,
-    MIRROR_SETTINGS_KEY, SERVER, avatar_state_for_rpc_event, dev_server, dev_server_log_path,
-    dev_server_state_path, encode_dev_server_state, encode_mirror_enabled, mcp_add_argv,
-    parse_dev_server_state, parse_mirror_enabled, parse_status, state_body, state_url, status_url,
-    studio_folder,
+    AvatarState, BridgeStatus, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerLaunch, DevServerState,
+    MIRROR_SETTINGS_KEY, SERVER, avatar_state_for_rpc_event, dev_server, dev_server_launch,
+    dev_server_log_path, dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
+    mcp_add_argv, parse_dev_server_state, parse_mirror_enabled, parse_status,
+    should_autostart_dev_server, state_body, state_url, status_url, studio_folder,
 };
 use serde_json::Value;
 
@@ -29,15 +29,55 @@ const STATE_TIMEOUT: Duration = Duration::from_millis(800);
 /// How often the health check asks the bridge while the dev server starts.
 const HEALTH_POLL: Duration = Duration::from_millis(250);
 
-/// The dev server the app started, kept so Settings and app quit can stop it.
+/// The dev server the app started, kept so Settings can stop it if asked.
 static SPAWNED: Mutex<Option<Child>> = Mutex::new(None);
-/// A launch is spawning or waiting for its bridge.
-static LAUNCHING: AtomicBool = AtomicBool::new(false);
+/// Serializes launches: a second launch waits for the one in flight and then
+/// reuses the running or starting server instead of spawning another.
+static LAUNCH_GATE: SingleFlight = SingleFlight::new();
 /// Why the last launch failed, until the next launch, stop or live bridge.
 static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 /// The last session state the mirror considered, so repeated streaming deltas
 /// do not re-check the files or re-post.
 static MIRROR_GATE: Mutex<MirrorGate> = Mutex::new(MirrorGate { last: None });
+
+/// One launch at a time; `busy` is what Settings reads as Launching.
+struct SingleFlight {
+    lock: Mutex<()>,
+    busy: AtomicBool,
+}
+
+impl SingleFlight {
+    const fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            busy: AtomicBool::new(false),
+        }
+    }
+
+    fn enter(&self) -> SingleFlightGuard<'_> {
+        let lock = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.busy.store(true, Ordering::Release);
+        SingleFlightGuard {
+            gate: self,
+            _lock: lock,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
+    }
+}
+
+struct SingleFlightGuard<'a> {
+    gate: &'a SingleFlight,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for SingleFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.gate.busy.store(false, Ordering::Release);
+    }
+}
 
 /// Pi's global `mcp.json` has an enabled `langcore-live2d` server.
 pub fn registered(mcp_json: &str) -> bool {
@@ -189,7 +229,7 @@ pub fn status() -> Live2dStatus {
     let failure = failure();
     let dev_server = dev_server_status(
         bridge.is_some(),
-        LAUNCHING.load(Ordering::Acquire),
+        LAUNCH_GATE.busy(),
         failure.as_deref(),
         owned_pid,
         persisted_pid,
@@ -498,46 +538,42 @@ fn stop_spawned() -> bool {
     }
 }
 
-struct LaunchGuard;
-
-impl Drop for LaunchGuard {
-    fn drop(&mut self) {
-        LAUNCHING.store(false, Ordering::Release);
-    }
-}
-
 fn launch_inner(log: &Log, words: &Words) -> Result<(), String> {
-    if fetch_bridge(DEFAULT_BRIDGE_URL).is_some() {
-        log(words.live2d_server_already.clone());
-        return Ok(());
-    }
     let data_dir = crate::shared::data_dir::app().ok_or_else(|| words.no_data_dir.clone())?;
-    if let Some(state) = load_state_in(&data_dir)
-        && state.port == DEFAULT_PORT
-        && process_exists(state.pid)
-    {
-        log(words.live2d_server_already.clone());
-        let deadline = health_deadline(node_just_provisioned());
-        return match wait_for_bridge(
-            DEFAULT_BRIDGE_URL,
-            deadline,
-            HEALTH_POLL,
-            fetch_bridge,
-            || process_exists(state.pid),
-        ) {
-            Ok(_) => {
-                log(format!(
-                    "{} {DEFAULT_BRIDGE_URL}.",
-                    words.live2d_server_ready
-                ));
-                Ok(())
-            }
-            Err(WaitError::Exited) => {
-                clear_state();
-                Err(words.live2d_server_exited.clone())
-            }
-            Err(WaitError::TimedOut) => Err(words.live2d_server_timeout.clone()),
-        };
+    let persisted = load_state_in(&data_dir)
+        .filter(|state| state.port == DEFAULT_PORT && process_exists(state.pid))
+        .map(|state| state.pid);
+    let action = dev_server_launch(fetch_bridge(DEFAULT_BRIDGE_URL).is_some(), persisted);
+    match action {
+        DevServerLaunch::AlreadyRunning => {
+            log(words.live2d_server_already.clone());
+            return Ok(());
+        }
+        DevServerLaunch::WaitForExisting(pid) => {
+            log(words.live2d_server_already.clone());
+            let deadline = health_deadline(node_just_provisioned());
+            return match wait_for_bridge(
+                DEFAULT_BRIDGE_URL,
+                deadline,
+                HEALTH_POLL,
+                fetch_bridge,
+                || process_exists(pid),
+            ) {
+                Ok(_) => {
+                    log(format!(
+                        "{} {DEFAULT_BRIDGE_URL}.",
+                        words.live2d_server_ready
+                    ));
+                    Ok(())
+                }
+                Err(WaitError::Exited) => {
+                    clear_state();
+                    Err(words.live2d_server_exited.clone())
+                }
+                Err(WaitError::TimedOut) => Err(words.live2d_server_timeout.clone()),
+            };
+        }
+        DevServerLaunch::Spawn => {}
     }
     let studio = studio_folder(&user_home());
     if !studio
@@ -589,7 +625,8 @@ fn launch_inner(log: &Log, words: &Words) -> Result<(), String> {
     let child = command
         .spawn()
         .map_err(|e| format!("{} {e}", words.live2d_server_spawn_failed))?;
-    pi_rpc::contain(&child);
+    // Not handed to `pi_rpc::contain`: the studio dev server is independent of
+    // Nova and keeps running when the app closes; Stop still ends its group/tree.
     let pid = child.id();
     *SPAWNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
     let state = DevServerState {
@@ -636,10 +673,7 @@ fn launch_inner(log: &Log, words: &Words) -> Result<(), String> {
 /// Starts the studio dev server on its pinned port when it is not already
 /// answering, and waits for its bridge to answer within the health deadline.
 pub fn launch(log: &Log, words: &Words) -> Result<(), String> {
-    if LAUNCHING.swap(true, Ordering::AcqRel) {
-        return Err(words.live2d_server_launching.clone());
-    }
-    let _guard = LaunchGuard;
+    let _flight = LAUNCH_GATE.enter();
     clear_failure();
     let result = launch_inner(log, words);
     match &result {
@@ -647,6 +681,46 @@ pub fn launch(log: &Log, words: &Words) -> Result<(), String> {
         Err(reason) => set_failure(reason.clone()),
     }
     result
+}
+
+/// Once per app process, off the startup path: if the integration is
+/// registered and the studio is present, connect to the dev server when the
+/// bridge answers or start it when it is stopped and no live server is
+/// persisted. Failures are logged only; app startup never waits for this.
+pub fn autostart_on_open() {
+    if cfg!(test) {
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("nova-live2d-autostart".into())
+            .spawn(|| {
+                let studio = studio_folder(&user_home());
+                let studio_ready = studio
+                    .join("scripts")
+                    .join("agent-mcp-server.mjs")
+                    .is_file();
+                let registered = is_registered(&pi_rpc::resolve_homes().agent);
+                let bridge_online = fetch_bridge(DEFAULT_BRIDGE_URL).is_some();
+                if !should_autostart_dev_server(
+                    registered,
+                    studio_ready,
+                    bridge_online,
+                    persisted_pid().is_some(),
+                ) {
+                    return;
+                }
+                let log = |line: String| eprintln!("nova: {line}");
+                let words = Words::english();
+                if let Err(error) = launch(&log, &words) {
+                    eprintln!("nova: live2d dev server auto-start failed: {error}");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("nova: couldn't start the live2d auto-start thread: {error}");
+        }
+    });
 }
 
 /// Stops the dev server this app spawned from Settings.
@@ -663,17 +737,34 @@ pub fn stop(log: &Log, words: &Words) -> Result<(), String> {
     }
 }
 
-/// The app is quitting: stops the child this app spawned and forgets its state.
-pub fn shutdown() {
-    LAUNCHING.store(false, Ordering::Release);
-    stop_spawned();
-    clear_state();
-    clear_failure();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launch_gate_runs_one_launch_at_a_time_and_waits_for_it() {
+        use std::sync::Arc;
+        use std::sync::mpsc;
+
+        let gate = Arc::new(SingleFlight::new());
+        let first = gate.enter();
+        assert!(gate.busy());
+        let (tx, rx) = mpsc::channel();
+        let other = gate.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = other.enter();
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.try_recv().is_err(),
+            "the second launch waits while the first holds the gate"
+        );
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("the second launch runs after the first");
+        worker.join().expect("worker joined");
+        assert!(!gate.busy());
+    }
 
     #[test]
     fn registration_reads_pi_mcp_json() {

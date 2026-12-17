@@ -30,6 +30,8 @@ pub const MIRROR_SETTINGS_KEY: &str = "live2dMirrorSessionState";
 pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
 /// The character the avatar window opens with.
 pub const CHARACTER_ID: &str = "shuangxian";
+/// The pet view's background preset.
+pub const PET_BG_PRESET: &str = "night";
 /// How recently a pet-view client must have connected for its connection to
 /// still count as the window Nova just opened (seconds).
 pub const PET_CLIENT_FRESH_SECS: u64 = 120;
@@ -191,12 +193,12 @@ pub fn perform_url(bridge_url: &str) -> String {
     format!("{}/api/agent/perform", bridge_base(bridge_url))
 }
 
-/// `<bridge>/?mode=pet&character=<character>`: the studio's character-only view
-/// without the Studio UI overlay. Trailing slashes are trimmed like
-/// [`status_url`].
+/// `<bridge>/?mode=pet&character=<character>&bg=<preset>`: the studio's
+/// character-only view without the Studio UI overlay. Trailing slashes are
+/// trimmed like [`status_url`].
 pub fn pet_url(bridge_url: &str, character: &str) -> String {
     format!(
-        "{}/?mode=pet&character={character}",
+        "{}/?mode=pet&character={character}&bg={PET_BG_PRESET}",
         bridge_base(bridge_url)
     )
 }
@@ -1015,20 +1017,21 @@ mod tests {
         assert_eq!(CHARACTER_ID, "shuangxian");
         assert_eq!(
             pet_url("http://127.0.0.1:5173", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
         );
         assert_eq!(
             pet_url("http://127.0.0.1:5173/", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
         );
         assert_eq!(
             pet_url_on_port(DEFAULT_PORT, CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
         );
         assert_eq!(
             pet_url_on_port(5181, "seria"),
-            "http://127.0.0.1:5181/?mode=pet&character=seria"
+            "http://127.0.0.1:5181/?mode=pet&character=seria&bg=night"
         );
+        assert_eq!(PET_BG_PRESET, "night");
     }
 
     #[test]

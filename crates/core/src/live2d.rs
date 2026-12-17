@@ -244,10 +244,131 @@ pub fn state_body(state: AvatarState) -> Value {
     }
 }
 
+/// How long one generated gesture or idle keyframe holds before the next one
+/// (seconds).
+pub const KEYFRAME_STEP_SEC: f64 = 1.0;
+/// The slow AFK "balanceo" clip's duration (seconds).
+pub const IDLE_CLIP_DURATION_SEC: f64 = 25.0;
+/// Speaking arm raises stay inside this range.
+const SPEAKING_ARM_MIN: f64 = 0.2;
+const SPEAKING_ARM_MAX: f64 = 0.8;
+
+fn clamp_param(value: f64, min: f64, max: f64) -> f64 {
+    value.max(min).min(max)
+}
+
+/// Rounds a parameter value to four decimals so the generated clip is stable
+/// and free of negative zero.
+fn round4(value: f64) -> f64 {
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Keyframe times from 0 to `duration_sec` every `step_sec`, always ending on
+/// `duration_sec`; an unusable duration yields no times.
+fn keyframe_times(duration_sec: f64, step_sec: f64) -> Vec<f64> {
+    if !duration_sec.is_finite() || duration_sec <= 0.0 || !step_sec.is_finite() || step_sec <= 0.0
+    {
+        return Vec::new();
+    }
+    let duration = round4(duration_sec);
+    let mut times = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let t = f64::from(index) * step_sec;
+        if t > duration + 1e-9 {
+            break;
+        }
+        times.push(round4(t.min(duration)));
+        index += 1;
+        if index > 10_000 {
+            break;
+        }
+    }
+    if times.last().is_none_or(|last| *last < duration - 1e-9) {
+        times.push(duration);
+    }
+    times
+}
+
+/// Gesture parameters at time `t`: alternating arm raises, gentle body sway
+/// and a slight head tilt. Mouth parameters are left to the studio's visemes.
+fn speaking_params(t: f64) -> Value {
+    let swing = (2.0 * t).sin();
+    let arm_l = clamp_param(0.5 + 0.3 * swing, SPEAKING_ARM_MIN, SPEAKING_ARM_MAX);
+    let arm_r = clamp_param(0.5 - 0.3 * swing, SPEAKING_ARM_MIN, SPEAKING_ARM_MAX);
+    let body_z = clamp_param(4.0 * (1.2 * t).sin(), -4.0, 4.0);
+    let body_x = clamp_param(3.0 * t.sin(), -3.0, 3.0);
+    let angle_z = clamp_param(6.0 * (0.8 * t).sin(), -6.0, 6.0);
+    json!({
+        "ParamArmL": round4(arm_l),
+        "ParamArmR": round4(arm_r),
+        "ParamBodyAngleZ": round4(body_z),
+        "ParamBodyAngleX": round4(body_x),
+        "ParamAngleZ": round4(angle_z),
+    })
+}
+
+/// Idle "balanceo" parameters at time `t`: gentle body sway, breathing-like
+/// arm motion and an occasional slow head tilt.
+fn idle_params(t: f64) -> Value {
+    let arm_l = clamp_param(0.12 * (0.9 * t).sin(), -1.0, 1.0);
+    let arm_r = clamp_param(0.12 * (0.9 * t + 0.8).sin(), -1.0, 1.0);
+    let body_z = clamp_param(3.5 * (0.5 * t).sin(), -10.0, 10.0);
+    let body_x = clamp_param(2.0 * (0.35 * t + 0.7).sin(), -15.0, 15.0);
+    let angle_z = clamp_param(5.0 * (0.3 * t).sin(), -30.0, 30.0);
+    let angle_x = clamp_param(2.0 * (0.25 * t).sin(), -30.0, 30.0);
+    json!({
+        "ParamArmL": round4(arm_l),
+        "ParamArmR": round4(arm_r),
+        "ParamBodyAngleZ": round4(body_z),
+        "ParamBodyAngleX": round4(body_x),
+        "ParamAngleZ": round4(angle_z),
+        "ParamAngleX": round4(angle_x),
+    })
+}
+
+fn keyframes_for(duration_sec: f64, params_at: impl Fn(f64) -> Value) -> Vec<Value> {
+    keyframe_times(duration_sec, KEYFRAME_STEP_SEC)
+        .into_iter()
+        .map(|t| json!({"t": t, "params": params_at(t)}))
+        .collect()
+}
+
+/// Keyframes that make the avatar gesture while it speaks over `duration_sec`:
+/// alternating arm raises, gentle body sway and a slight head tilt.
+/// Deterministic sin-based motion, with no mouth parameters (the studio derives
+/// the visemes from the speech text).
+pub fn speaking_keyframes(duration_sec: f64) -> Vec<Value> {
+    keyframes_for(duration_sec, speaking_params)
+}
+
+/// Keyframes for the slow AFK "balanceo" clip over `duration_sec`: gentle body
+/// sway, breathing-like arm motion and an occasional slow head tilt.
+pub fn idle_keyframes(duration_sec: f64) -> Vec<Value> {
+    keyframes_for(duration_sec, idle_params)
+}
+
 /// The JSON body for `POST /api/agent/perform` with a text-only speech clip
-/// whose visemes the studio derives from `text` over `duration_sec`.
+/// whose visemes the studio derives from `text` over `duration_sec`, plus the
+/// gesture keyframes that sway the body and raise the arms while it speaks.
 pub fn perform_body(text: &str, duration_sec: f64) -> Value {
-    json!({"speech": {"text": text, "durationSec": duration_sec}})
+    json!({
+        "speech": {"text": text, "durationSec": duration_sec},
+        "durationSec": duration_sec,
+        "keyframes": speaking_keyframes(duration_sec),
+    })
+}
+
+/// The JSON body for the slow AFK "balanceo" clip posted when the avatar
+/// enters idle: no speech, queued, with gentle body sway, breathing-like arm
+/// motion and occasional head tilt.
+pub fn idle_perform_body() -> Value {
+    json!({
+        "mode": "queue",
+        "durationSec": IDLE_CLIP_DURATION_SEC,
+        "keyframes": idle_keyframes(IDLE_CLIP_DURATION_SEC),
+    })
 }
 
 /// Estimated seconds of speech audio from its sample count and sample rate,
@@ -617,8 +738,29 @@ mod tests {
         assert_eq!(state_expression(AvatarState::Speaking), Some("happy"));
     }
 
+    fn param_value(kf: &Value, name: &str) -> f64 {
+        kf["params"][name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("keyframe {kf} has no numeric {name}"))
+    }
+
+    fn assert_gentle_bounds(keyframes: &[Value], limits: &[(&str, f64, f64)]) {
+        for kf in keyframes {
+            let params = kf["params"].as_object().expect("params object");
+            assert!(!params.is_empty(), "keyframe has parameters");
+            for (name, min, max) in limits {
+                let value = param_value(kf, name);
+                assert!(
+                    value.is_finite() && value >= *min && value <= *max,
+                    "{name}={value} outside [{min}, {max}] at t={}",
+                    kf["t"]
+                );
+            }
+        }
+    }
+
     #[test]
-    fn the_perform_post_builds_the_speech_body_the_bridge_expects() {
+    fn the_perform_post_builds_the_speech_body_with_gestures_the_bridge_expects() {
         assert_eq!(
             perform_url("http://127.0.0.1:5173/"),
             "http://127.0.0.1:5173/api/agent/perform"
@@ -627,12 +769,124 @@ mod tests {
             perform_url("http://127.0.0.1:5173"),
             "http://127.0.0.1:5173/api/agent/perform"
         );
+        let body = perform_body("Hola, ¿cómo estás?", 4.0);
         assert_eq!(
-            perform_body("Hola, ¿cómo estás?", 1.5),
-            serde_json::json!({
-                "speech": {"text": "Hola, ¿cómo estás?", "durationSec": 1.5}
-            })
+            body["speech"],
+            serde_json::json!({"text": "Hola, ¿cómo estás?", "durationSec": 4.0})
         );
+        assert_eq!(body["durationSec"], serde_json::json!(4.0));
+        let keyframes = body["keyframes"].as_array().expect("keyframes array");
+        assert_eq!(keyframes.len(), 5, "one keyframe per second from 0 to 4");
+        assert_eq!(keyframes[0]["t"], serde_json::json!(0.0));
+        assert_eq!(keyframes[4]["t"], serde_json::json!(4.0));
+    }
+
+    #[test]
+    fn speaking_gestures_sway_arms_body_and_head_within_clamps() {
+        let frames = speaking_keyframes(4.0);
+        assert_eq!(frames, speaking_keyframes(4.0), "deterministic");
+        let times: Vec<f64> = frames
+            .iter()
+            .map(|kf| kf["t"].as_f64().expect("numeric t"))
+            .collect();
+        assert_eq!(times, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+        for kf in &frames {
+            let params = kf["params"].as_object().expect("params object");
+            assert!(
+                params.keys().all(|key| !key.starts_with("ParamMouth")),
+                "the studio owns the mouth visemes: {params:?}"
+            );
+            for name in [
+                "ParamArmL",
+                "ParamArmR",
+                "ParamBodyAngleZ",
+                "ParamBodyAngleX",
+                "ParamAngleZ",
+            ] {
+                assert!(params.contains_key(name), "missing {name}");
+            }
+        }
+        assert_gentle_bounds(
+            &frames,
+            &[
+                ("ParamArmL", 0.2, 0.8),
+                ("ParamArmR", 0.2, 0.8),
+                ("ParamBodyAngleZ", -4.0, 4.0),
+                ("ParamBodyAngleX", -3.0, 3.0),
+                ("ParamAngleZ", -6.0, 6.0),
+            ],
+        );
+        let first = &frames[0];
+        assert_eq!(param_value(first, "ParamArmL"), 0.5);
+        assert_eq!(param_value(first, "ParamArmR"), 0.5);
+        assert_eq!(param_value(first, "ParamBodyAngleZ"), 0.0);
+        assert_eq!(param_value(first, "ParamBodyAngleX"), 0.0);
+        assert_eq!(param_value(first, "ParamAngleZ"), 0.0);
+        let middle = &frames[2];
+        assert_eq!(param_value(middle, "ParamArmL"), 0.273);
+        assert_eq!(param_value(middle, "ParamArmR"), 0.727);
+        assert_eq!(param_value(middle, "ParamBodyAngleZ"), 2.7019);
+        assert_eq!(param_value(middle, "ParamBodyAngleX"), 2.7279);
+        assert_eq!(param_value(middle, "ParamAngleZ"), 5.9974);
+        let last = &frames[4];
+        assert_eq!(param_value(last, "ParamArmL"), 0.7968);
+        assert_eq!(param_value(last, "ParamArmR"), 0.2032);
+        assert_eq!(param_value(last, "ParamBodyAngleZ"), -3.9847);
+        assert_eq!(param_value(last, "ParamBodyAngleX"), -2.2704);
+        assert_eq!(param_value(last, "ParamAngleZ"), -0.3502);
+        let short: Vec<f64> = speaking_keyframes(1.5)
+            .iter()
+            .map(|kf| kf["t"].as_f64().expect("numeric t"))
+            .collect();
+        assert_eq!(short, vec![0.0, 1.0, 1.5]);
+        assert!(speaking_keyframes(0.0).is_empty());
+    }
+
+    #[test]
+    fn idle_clip_is_a_slow_queue_balanceo_with_gentle_motion_within_clamps() {
+        assert_eq!(IDLE_CLIP_DURATION_SEC, 25.0);
+        let body = idle_perform_body();
+        assert!(body.get("speech").is_none(), "the idle clip does not speak");
+        assert_eq!(body["mode"], serde_json::json!("queue"));
+        assert_eq!(body["durationSec"], serde_json::json!(25.0));
+        let frames = body["keyframes"].as_array().expect("keyframes array");
+        assert_eq!(frames.len(), 26, "one keyframe per second over 25 seconds");
+        assert_eq!(frames[0]["t"], serde_json::json!(0.0));
+        assert_eq!(frames[25]["t"], serde_json::json!(25.0));
+        assert_eq!(frames, &idle_keyframes(25.0), "deterministic");
+        for kf in frames {
+            let params = kf["params"].as_object().expect("params object");
+            assert!(params.keys().all(|key| !key.starts_with("ParamMouth")));
+            for name in [
+                "ParamArmL",
+                "ParamArmR",
+                "ParamBodyAngleZ",
+                "ParamBodyAngleX",
+                "ParamAngleZ",
+                "ParamAngleX",
+            ] {
+                assert!(params.contains_key(name), "missing {name}");
+            }
+        }
+        assert_gentle_bounds(
+            frames,
+            &[
+                ("ParamArmL", -0.2, 0.2),
+                ("ParamArmR", -0.2, 0.2),
+                ("ParamBodyAngleZ", -4.0, 4.0),
+                ("ParamBodyAngleX", -3.0, 3.0),
+                ("ParamAngleZ", -6.0, 6.0),
+                ("ParamAngleX", -6.0, 6.0),
+            ],
+        );
+        let first = &frames[0];
+        let middle = &frames[13];
+        let last = &frames[25];
+        assert_eq!(param_value(first, "ParamBodyAngleZ"), 0.0);
+        assert_eq!(param_value(first, "ParamAngleZ"), 0.0);
+        assert_ne!(param_value(middle, "ParamBodyAngleZ"), 0.0);
+        assert_ne!(param_value(middle, "ParamAngleZ"), 0.0);
+        assert_ne!(param_value(last, "ParamBodyAngleX"), 0.0);
     }
 
     #[test]

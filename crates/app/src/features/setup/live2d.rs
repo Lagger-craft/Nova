@@ -14,10 +14,10 @@ use gentle_core::live2d::{
     DevServerState, MIRROR_SETTINGS_KEY, OPEN_WINDOW_SETTINGS_KEY, SERVER,
     avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
-    encode_open_window_on_start, mcp_add_argv, parse_dev_server_state, parse_mirror_enabled,
-    parse_open_window_on_start, parse_status, perform_body, perform_url, pet_client_age_seconds,
-    pet_url_on_port, should_autostart_dev_server, should_open_avatar_window, state_body, state_url,
-    status_url, studio_folder,
+    encode_open_window_on_start, idle_perform_body, mcp_add_argv, parse_dev_server_state,
+    parse_mirror_enabled, parse_open_window_on_start, parse_status, perform_body, perform_url,
+    pet_client_age_seconds, pet_url_on_port, should_autostart_dev_server,
+    should_open_avatar_window, state_body, state_url, status_url, studio_folder,
 };
 use serde_json::Value;
 
@@ -443,7 +443,12 @@ pub fn mirror(state: AvatarState) {
     }
     if let Err(error) = std::thread::Builder::new()
         .name("nova-live2d-state".into())
-        .spawn(move || post_state(state))
+        .spawn(move || {
+            post_state(state);
+            if state == AvatarState::Idle {
+                post_idle_clip();
+            }
+        })
     {
         eprintln!("nova: couldn't start the live2d state mirror: {error}");
     }
@@ -511,8 +516,18 @@ pub fn mirror_perform(text: &str, duration_sec: f64) {
 }
 
 fn post_perform(text: &str, duration_sec: f64) {
+    post_perform_body(&perform_body(text, duration_sec), "speech");
+}
+
+/// Sends the slow AFK "balanceo" clip once per idle entry (T11/S8), gated and
+/// fire-and-forget like state mirroring; failures are logged only.
+fn post_idle_clip() {
+    post_perform_body(&idle_perform_body(), "idle clip");
+}
+
+fn post_perform_body(body: &Value, what: &str) {
     if fetch_bridge(DEFAULT_BRIDGE_URL).is_none() {
-        eprintln!("nova: live2d bridge isn't reachable; skipping avatar speech");
+        eprintln!("nova: live2d bridge isn't reachable; skipping avatar {what}");
         return;
     }
     let agent: ureq::Agent = crate::shared::http::config()
@@ -520,7 +535,7 @@ fn post_perform(text: &str, duration_sec: f64) {
         .timeout_global(Some(PERFORM_TIMEOUT))
         .build()
         .into();
-    let body = serde_json::to_string(&perform_body(text, duration_sec)).unwrap_or_default();
+    let body = serde_json::to_string(body).unwrap_or_default();
     let result = agent
         .post(&perform_url(DEFAULT_BRIDGE_URL))
         .content_type("application/json")
@@ -530,10 +545,10 @@ fn post_perform(text: &str, duration_sec: f64) {
             let code = response.status().as_u16();
             let _ = response.body_mut().read_to_string();
             if !(200..300).contains(&code) {
-                eprintln!("nova: live2d bridge speech answered HTTP {code}");
+                eprintln!("nova: live2d bridge {what} answered HTTP {code}");
             }
         }
-        Err(error) => eprintln!("nova: live2d bridge speech failed: {error}"),
+        Err(error) => eprintln!("nova: live2d bridge {what} failed: {error}"),
     }
 }
 
@@ -1137,6 +1152,12 @@ mod tests {
         assert!(gate.changed(Speaking));
         assert!(!gate.changed(Speaking));
         assert!(gate.changed(Idle));
+        assert!(!gate.changed(Idle));
+        assert!(gate.changed(Speaking), "a new session event leaves idle");
+        assert!(
+            gate.changed(Idle),
+            "the next idle entry sends the idle clip again"
+        );
         assert!(!gate.changed(Idle));
         gate.reset();
         assert!(gate.changed(Idle), "a reset lets the next state be sent");

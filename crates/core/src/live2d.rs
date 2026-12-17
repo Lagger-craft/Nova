@@ -31,7 +31,7 @@ pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
 /// The character the avatar window opens with.
 pub const CHARACTER_ID: &str = "shuangxian";
 /// The pet view's background preset.
-pub const PET_BG_PRESET: &str = "night";
+pub const PET_BG_PRESET: &str = "cozy";
 /// How recently a pet-view client must have connected for its connection to
 /// still count as the window Nova just opened (seconds).
 pub const PET_CLIENT_FRESH_SECS: u64 = 120;
@@ -1026,21 +1026,21 @@ mod tests {
         assert_eq!(CHARACTER_ID, "shuangxian");
         assert_eq!(
             pet_url("http://127.0.0.1:5173", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
         );
         assert_eq!(
             pet_url("http://127.0.0.1:5173/", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
         );
         assert_eq!(
             pet_url_on_port(DEFAULT_PORT, CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=night"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
         );
         assert_eq!(
             pet_url_on_port(5181, "seria"),
-            "http://127.0.0.1:5181/?mode=pet&character=seria&bg=night"
+            "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy"
         );
-        assert_eq!(PET_BG_PRESET, "night");
+        assert_eq!(PET_BG_PRESET, "cozy");
     }
 
     #[test]

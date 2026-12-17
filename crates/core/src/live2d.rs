@@ -183,11 +183,14 @@ pub fn state_url(bridge_url: &str) -> String {
     format!("{}/api/agent/state", bridge_base(bridge_url))
 }
 
-/// `<bridge>/?mode=pet&char=<character>`: the studio's character-only view
+/// `<bridge>/?mode=pet&character=<character>`: the studio's character-only view
 /// without the Studio UI overlay. Trailing slashes are trimmed like
 /// [`status_url`].
 pub fn pet_url(bridge_url: &str, character: &str) -> String {
-    format!("{}/?mode=pet&char={character}", bridge_base(bridge_url))
+    format!(
+        "{}/?mode=pet&character={character}",
+        bridge_base(bridge_url)
+    )
 }
 
 /// [`pet_url`] on the local studio port.
@@ -649,19 +652,19 @@ mod tests {
         assert_eq!(CHARACTER_ID, "shuangxian");
         assert_eq!(
             pet_url("http://127.0.0.1:5173", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
         );
         assert_eq!(
             pet_url("http://127.0.0.1:5173/", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
         );
         assert_eq!(
             pet_url_on_port(DEFAULT_PORT, CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&char=shuangxian"
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian"
         );
         assert_eq!(
             pet_url_on_port(5181, "seria"),
-            "http://127.0.0.1:5181/?mode=pet&char=seria"
+            "http://127.0.0.1:5181/?mode=pet&character=seria"
         );
     }
 

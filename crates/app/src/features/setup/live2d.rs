@@ -16,7 +16,8 @@ use gentle_core::live2d::{
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
     encode_open_window_on_start, mcp_add_argv, parse_dev_server_state, parse_mirror_enabled,
     parse_open_window_on_start, parse_status, pet_url_on_port, should_autostart_dev_server,
-    should_open_avatar_window, state_body, state_url, status_url, studio_folder,
+    should_open_avatar_window, state_body, state_url, status_has_pet_client, status_url,
+    studio_folder,
 };
 use serde_json::Value;
 
@@ -756,11 +757,18 @@ fn open_avatar_window() {
 }
 
 /// Opens the avatar window at most once per app process, and only while the
-/// integration is registered and the Settings toggle is on.
+/// integration is registered, the Settings toggle is on, and no pet-view
+/// client is already connected to the bridge (the body is already visible).
+/// A status fetch that fails fails open: the open still proceeds.
 fn open_avatar_window_once(registered: bool) {
     let toggle_on = open_window_on_start();
     let already_opened = AVATAR_WINDOW_OPENED.load(Ordering::Acquire);
-    if !should_open_avatar_window(registered, toggle_on, already_opened) {
+    if !should_open_avatar_window(registered, toggle_on, already_opened, false) {
+        return;
+    }
+    let pet_connected =
+        fetch_bridge(DEFAULT_BRIDGE_URL).is_some_and(|status| status_has_pet_client(&status));
+    if !should_open_avatar_window(registered, toggle_on, already_opened, pet_connected) {
         return;
     }
     if AVATAR_WINDOW_OPENED

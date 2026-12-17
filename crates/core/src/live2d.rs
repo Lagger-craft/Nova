@@ -267,10 +267,22 @@ pub fn encode_mirror_enabled(enabled: bool) -> Value {
 }
 
 /// Whether Nova should open the avatar window as it starts: the integration
-/// is registered, the user kept the toggle on, and this process has not
-/// opened it yet.
-pub fn should_open_avatar_window(registered: bool, toggle_on: bool, already_opened: bool) -> bool {
-    registered && toggle_on && !already_opened
+/// is registered, the user kept the toggle on, this process has not opened it
+/// yet, and no pet-view client is already connected (the body is already on
+/// screen).
+pub fn should_open_avatar_window(
+    registered: bool,
+    toggle_on: bool,
+    already_opened: bool,
+    pet_client_connected: bool,
+) -> bool {
+    registered && toggle_on && !already_opened && !pet_client_connected
+}
+
+/// Whether any client the bridge reports plays the pet view (`role: "pet"`),
+/// meaning the avatar body is already visible somewhere.
+pub fn status_has_pet_client(status: &BridgeStatus) -> bool {
+    status.clients.iter().any(|client| client.role == "pet")
 }
 
 /// Whether the persisted app settings JSON opens the avatar window on startup:
@@ -669,16 +681,37 @@ mod tests {
     }
 
     #[test]
-    fn the_avatar_window_opens_only_when_registered_toggled_on_and_not_opened_yet() {
-        assert!(should_open_avatar_window(true, true, false));
-        for (registered, toggle, opened) in [
-            (false, true, false),
-            (true, false, false),
-            (true, true, true),
-            (false, false, true),
+    fn the_avatar_window_opens_only_when_registered_toggled_on_not_opened_yet_and_no_pet_is_connected()
+     {
+        assert!(should_open_avatar_window(true, true, false, false));
+        for (registered, toggle, opened, pet_connected) in [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+            (false, false, true, true),
         ] {
-            assert!(!should_open_avatar_window(registered, toggle, opened));
+            assert!(!should_open_avatar_window(
+                registered,
+                toggle,
+                opened,
+                pet_connected
+            ));
         }
+    }
+
+    #[test]
+    fn a_status_with_a_pet_client_means_the_body_is_already_visible() {
+        assert!(!status_has_pet_client(&BridgeStatus::default()));
+        let studio_only =
+            parse_status(r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio"}]}"#)
+                .expect("valid status");
+        assert!(!status_has_pet_client(&studio_only));
+        let with_pet = parse_status(
+            r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio"},{"clientId":"pet-1","role":"pet"}]}"#,
+        )
+        .expect("valid status");
+        assert!(status_has_pet_client(&with_pet));
     }
 
     #[test]

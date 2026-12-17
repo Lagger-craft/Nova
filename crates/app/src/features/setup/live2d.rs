@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gentle_core::live2d::{
     AvatarState, BridgeStatus, CHARACTER_ID, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerLaunch,
-    DevServerState, MIRROR_SETTINGS_KEY, OPEN_WINDOW_SETTINGS_KEY, SERVER,
+    DevServerState, IDLE_CLIP_DURATION_SEC, MIRROR_SETTINGS_KEY, OPEN_WINDOW_SETTINGS_KEY, SERVER,
     avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
     encode_open_window_on_start, idle_perform_body, mcp_add_argv, parse_dev_server_state,
@@ -33,6 +33,14 @@ const STATE_TIMEOUT: Duration = Duration::from_millis(800);
 const PERFORM_TIMEOUT: Duration = Duration::from_millis(800);
 /// How often the health check asks the bridge while the dev server starts.
 const HEALTH_POLL: Duration = Duration::from_millis(250);
+/// How often the idle clip scheduler re-checks the mirrored state while it has
+/// nothing to post, so a state change stops the sway promptly.
+const IDLE_CLIP_POLL: Duration = Duration::from_secs(1);
+/// How long before the running idle clip ends the next one is queued behind it,
+/// so the sway continues without a gap.
+const IDLE_CLIP_LEAD: Duration = Duration::from_millis(1500);
+/// The shortest sleep the idle clip scheduler takes, so it can never spin.
+const IDLE_CLIP_MIN_WAIT: Duration = Duration::from_millis(50);
 
 /// The dev server the app started, kept so Settings can stop it if asked.
 static SPAWNED: Mutex<Option<Child>> = Mutex::new(None);
@@ -43,7 +51,10 @@ static LAUNCH_GATE: SingleFlight = SingleFlight::new();
 static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 /// The last session state the mirror considered, so repeated streaming deltas
 /// do not re-check the files or re-post.
-static MIRROR_GATE: Mutex<MirrorGate> = Mutex::new(MirrorGate { last: None });
+static MIRROR_GATE: Mutex<MirrorGate> = Mutex::new(MirrorGate {
+    last: None,
+    epoch: 0,
+});
 /// The avatar window this app process already opened; never a second one.
 static AVATAR_WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
 
@@ -325,6 +336,9 @@ pub fn install(log: &Log, words: &Words) -> Result<(), String> {
 #[derive(Debug, Default)]
 struct MirrorGate {
     last: Option<AvatarState>,
+    /// Bumped on every state change so a running idle clip loop knows its idle
+    /// entry is over even when the state returns to idle afterwards.
+    epoch: u64,
 }
 
 impl MirrorGate {
@@ -333,12 +347,14 @@ impl MirrorGate {
             false
         } else {
             self.last = Some(state);
+            self.epoch = self.epoch.wrapping_add(1);
             true
         }
     }
 
     fn reset(&mut self) {
         self.last = None;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 }
 
@@ -433,6 +449,7 @@ pub fn mirror(state: AvatarState) {
     if !gate.changed(state) {
         return;
     }
+    let epoch = gate.epoch;
     let send = should_mirror(
         mirror_enabled(),
         is_registered(&pi_rpc::resolve_homes().agent),
@@ -446,7 +463,7 @@ pub fn mirror(state: AvatarState) {
         .spawn(move || {
             post_state(state);
             if state == AvatarState::Idle {
-                post_idle_clip();
+                run_idle_clips(epoch);
             }
         })
     {
@@ -519,10 +536,117 @@ fn post_perform(text: &str, duration_sec: f64) {
     post_perform_body(&perform_body(text, duration_sec), "speech");
 }
 
-/// Sends the slow AFK "balanceo" clip once per idle entry (T11/S8), gated and
-/// fire-and-forget like state mirroring; failures are logged only.
-fn post_idle_clip() {
-    post_perform_body(&idle_perform_body(), "idle clip");
+/// What the idle clip scheduler does on one wake-up, and how long it sleeps
+/// before deciding again.
+#[derive(Debug, PartialEq, Eq)]
+enum IdleClipStep {
+    /// Post one `idle_perform_body()` clip, then sleep the returned time.
+    Post(Duration),
+    /// Post nothing; sleep the returned time and decide again.
+    Wait(Duration),
+    /// The mirrored state left idle or mirroring is off: stop scheduling.
+    Stop,
+}
+
+/// One idle clip's length as a duration, from the core constant.
+fn idle_clip_duration() -> Duration {
+    Duration::from_secs_f64(IDLE_CLIP_DURATION_SEC)
+}
+
+/// How long the scheduler sleeps before deciding again: never longer than
+/// `IDLE_CLIP_POLL` so a state change stops the sway promptly, and never so
+/// short that it spins.
+fn idle_clip_wait(until_due: Duration) -> Duration {
+    until_due.min(IDLE_CLIP_POLL).max(IDLE_CLIP_MIN_WAIT)
+}
+
+/// The idle clip scheduler's pure state (T2/S3): how much of the clip playing
+/// now and of the one queued behind it is left. At most one clip waits behind
+/// the running one, so the bridge queue never grows while the state stays idle.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct IdleClipPlan {
+    /// Time left in the clip playing now; `None` when none plays.
+    running_left: Option<Duration>,
+    /// Time left in the clip queued behind the running one, when one waits; it
+    /// is never shorter than `running_left`.
+    queued_left: Option<Duration>,
+}
+
+impl IdleClipPlan {
+    /// Advances the plan by `elapsed`, then decides what an avatar whose
+    /// mirrored state is still idle (`idle`) should post. `clip_len` is one
+    /// clip's duration. `Post` schedules exactly one new clip: right away when
+    /// nothing plays, otherwise queued behind the running one as it nears its
+    /// end, and never a second clip while one already waits.
+    fn advance(&mut self, clip_len: Duration, elapsed: Duration, idle: bool) -> IdleClipStep {
+        self.elapse(elapsed);
+        if !idle {
+            return IdleClipStep::Stop;
+        }
+        if let Some(left) = self.running_left {
+            if self.queued_left.is_some() {
+                // One clip already waits behind the running one: wait for it to
+                // start instead of queueing more.
+                return IdleClipStep::Wait(idle_clip_wait(left));
+            }
+            if left <= IDLE_CLIP_LEAD {
+                // The running clip is about to end: queue the next one behind
+                // it, then wait for the handover.
+                self.queued_left = Some(left + clip_len);
+                return IdleClipStep::Post(idle_clip_wait(left));
+            }
+            return IdleClipStep::Wait(idle_clip_wait(left - IDLE_CLIP_LEAD));
+        }
+        self.running_left = Some(clip_len);
+        IdleClipStep::Post(idle_clip_wait(clip_len.saturating_sub(IDLE_CLIP_LEAD)))
+    }
+
+    /// Moves the clock forward: the running clip ends and the queued one takes
+    /// over, or nothing plays any more.
+    fn elapse(&mut self, elapsed: Duration) {
+        self.running_left = self.running_left.map(|left| left.saturating_sub(elapsed));
+        self.queued_left = self.queued_left.map(|left| left.saturating_sub(elapsed));
+        if self.running_left.is_some_and(|left| left.is_zero()) {
+            self.running_left = self.queued_left.take().filter(|left| !left.is_zero());
+        }
+    }
+}
+
+/// Whether the idle entry `epoch` is still the mirrored state and mirroring is
+/// still enabled: the idle clip scheduler stops as soon as either changes.
+fn idle_mirror_active(epoch: u64) -> bool {
+    let gate = MIRROR_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let current = gate.last == Some(AvatarState::Idle) && gate.epoch == epoch;
+    drop(gate);
+    current
+        && should_mirror(
+            mirror_enabled(),
+            is_registered(&pi_rpc::resolve_homes().agent),
+        )
+}
+
+/// Keeps the slow AFK "balanceo" clip playing while the mirrored state stays
+/// idle (T2/S3): the first clip goes out right away and the next one is queued
+/// just before the running one ends — never more than one ahead — until the
+/// state leaves idle, mirroring is disabled or a newer idle entry takes over.
+/// Gated and fire-and-forget like state mirroring; failures are logged only.
+fn run_idle_clips(epoch: u64) {
+    let clip_len = idle_clip_duration();
+    let mut plan = IdleClipPlan::default();
+    let mut elapsed = Duration::ZERO;
+    loop {
+        let idle = idle_mirror_active(epoch);
+        let sleep = match plan.advance(clip_len, elapsed, idle) {
+            IdleClipStep::Stop => return,
+            IdleClipStep::Post(sleep) => {
+                post_perform_body(&idle_perform_body(), "idle clip");
+                sleep
+            }
+            IdleClipStep::Wait(sleep) => sleep,
+        };
+        std::thread::sleep(sleep);
+        elapsed = sleep;
+    }
 }
 
 fn post_perform_body(body: &Value, what: &str) {
@@ -1136,6 +1260,151 @@ mod tests {
 
         assert_eq!(bridge_answer(500, payload), None);
         assert_eq!(bridge_answer(200, "<html>not json</html>"), None);
+    }
+
+    #[test]
+    fn the_idle_clip_scheduler_keeps_playing_while_the_state_stays_idle() {
+        let clip_len = idle_clip_duration();
+        assert_eq!(clip_len, Duration::from_secs(25));
+        assert_eq!(IDLE_CLIP_DURATION_SEC, 25.0);
+        let mut plan = IdleClipPlan::default();
+        let mut elapsed = Duration::ZERO;
+        let mut now = Duration::ZERO;
+        let mut posts = Vec::new();
+        for _ in 0..120 {
+            match plan.advance(clip_len, elapsed, true) {
+                IdleClipStep::Post(sleep) => {
+                    posts.push(now);
+                    elapsed = sleep;
+                }
+                IdleClipStep::Wait(sleep) => elapsed = sleep,
+                IdleClipStep::Stop => panic!("an idle avatar never stops its sway"),
+            }
+            now += elapsed;
+        }
+        assert!(
+            posts.len() >= 3,
+            "the sway repeats while the state stays idle: {posts:?}"
+        );
+        assert_eq!(
+            posts[0],
+            Duration::ZERO,
+            "the first clip goes out as the avatar enters idle"
+        );
+        for pair in posts.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(
+                gap >= clip_len - IDLE_CLIP_LEAD,
+                "the next clip is queued as the running one ends, never sooner: {gap:?}"
+            );
+            assert!(
+                gap <= clip_len + IDLE_CLIP_POLL,
+                "the sway never lapses between clips: {gap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_clip_scheduler_never_queues_more_than_one_clip_ahead() {
+        let clip_len = idle_clip_duration();
+        let mut plan = IdleClipPlan::default();
+        assert!(matches!(
+            plan.advance(clip_len, Duration::ZERO, true),
+            IdleClipStep::Post(_)
+        ));
+        let step = plan.advance(clip_len, clip_len - IDLE_CLIP_LEAD, true);
+        assert!(
+            matches!(step, IdleClipStep::Post(_)),
+            "the next clip is queued before the running one ends: {step:?}"
+        );
+        assert!(
+            plan.queued_left.is_some(),
+            "one clip waits behind the running one"
+        );
+        for _ in 0..3 {
+            let step = plan.advance(clip_len, IDLE_CLIP_MIN_WAIT, true);
+            assert!(
+                matches!(step, IdleClipStep::Wait(_)),
+                "no second clip queues while one already waits: {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_clip_scheduler_promotes_the_queued_clip_and_stops_when_idle_ends() {
+        let clip_len = idle_clip_duration();
+        let mut plan = IdleClipPlan::default();
+        assert!(matches!(
+            plan.advance(clip_len, Duration::ZERO, true),
+            IdleClipStep::Post(_)
+        ));
+        assert!(matches!(
+            plan.advance(clip_len, clip_len - IDLE_CLIP_LEAD, true),
+            IdleClipStep::Post(_)
+        ));
+        let step = plan.advance(clip_len, IDLE_CLIP_LEAD, true);
+        assert!(
+            matches!(step, IdleClipStep::Wait(_)),
+            "the queued clip now plays a full length before the next post: {step:?}"
+        );
+        assert_eq!(plan.running_left, Some(clip_len));
+        assert_eq!(plan.queued_left, None);
+
+        let mut plan = IdleClipPlan::default();
+        assert_eq!(
+            plan.advance(clip_len, Duration::ZERO, false),
+            IdleClipStep::Stop,
+            "an avatar that is not idle gets no idle clip"
+        );
+        assert_eq!(
+            plan.advance(clip_len, IDLE_CLIP_POLL, false),
+            IdleClipStep::Stop
+        );
+        let mut plan = IdleClipPlan::default();
+        assert!(matches!(
+            plan.advance(clip_len, Duration::ZERO, true),
+            IdleClipStep::Post(_)
+        ));
+        assert_eq!(
+            plan.advance(clip_len, clip_len - IDLE_CLIP_LEAD, false),
+            IdleClipStep::Stop,
+            "leaving idle mid-clip stops and queues nothing"
+        );
+        assert_eq!(plan.queued_left, None);
+    }
+
+    #[test]
+    fn the_idle_clip_scheduler_never_sleeps_zero_or_longer_than_a_poll() {
+        let clip_len = idle_clip_duration();
+        let mut plan = IdleClipPlan::default();
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..80 {
+            let sleep = match plan.advance(clip_len, elapsed, true) {
+                IdleClipStep::Post(sleep) | IdleClipStep::Wait(sleep) => sleep,
+                IdleClipStep::Stop => panic!("an idle avatar never stops its sway"),
+            };
+            assert!(sleep >= IDLE_CLIP_MIN_WAIT, "never spins: {sleep:?}");
+            assert!(
+                sleep <= IDLE_CLIP_POLL,
+                "a state change is noticed within one poll: {sleep:?}"
+            );
+            elapsed = sleep;
+        }
+    }
+
+    #[test]
+    fn a_new_idle_entry_supersedes_the_previous_idle_clip_scheduler() {
+        use gentle_core::live2d::AvatarState::{Idle, Speaking};
+        let mut gate = MirrorGate::default();
+        assert!(gate.changed(Idle));
+        let first = gate.epoch;
+        assert!(gate.changed(Speaking));
+        assert!(gate.changed(Idle));
+        assert_ne!(gate.epoch, first, "a new idle entry is its own epoch");
+        assert_eq!(gate.last, Some(Idle));
+        let second = gate.epoch;
+        gate.reset();
+        assert_ne!(gate.epoch, second, "a reset ends the running idle entry");
     }
 
     #[test]

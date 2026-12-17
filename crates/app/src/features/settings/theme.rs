@@ -465,7 +465,7 @@ impl SettingsView {
 
     /// Visual effects: the window's glass (Transparency, Blur and Opacity
     /// sliders), the theme's decorations and scene motion, motion in the
-    /// background, typing kisses and the panel edges.
+    /// background, typing kisses, the waifu overlay and the panel edges.
     pub(super) fn effects_section(&self, cx: &mut Context<Self>) -> Div {
         let state = cx.global::<themes::Themes>();
         let glass = state.glass;
@@ -585,6 +585,18 @@ impl SettingsView {
                 backdrop::animate_unfocused(cx),
                 cx.listener(|_, on: &bool, _, cx| {
                     backdrop::set_animate_unfocused(*on, cx);
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(setting(
+            language::text(cx, "settings.appearance.theme.waifu_overlay"),
+            Some(language::text(cx, "settings.appearance.theme.waifu_overlay_hint").into()),
+            switch(
+                "waifu-overlay",
+                crate::features::waifu::shown(cx),
+                cx.listener(|_, on: &bool, _, cx| {
+                    crate::features::waifu::set_shown(*on, cx);
                     cx.notify();
                 }),
             ),

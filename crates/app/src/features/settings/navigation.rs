@@ -275,7 +275,7 @@ impl SettingsPage {
                 "settings-nav-appearance-effects",
                 "settings.nav.appearance.effects",
                 "settings.nav.appearance.effects.description",
-                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles panel borders border outline edge lines oled",
+                "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles waifu overlay companion panel borders border outline edge lines oled",
             ),
             Self::AppearanceTerminal => (
                 C::Appearance,
@@ -877,6 +877,7 @@ mod tests {
             ("terminal theme", SettingsPage::AppearanceTerminal),
             ("banner", SettingsPage::AppearanceTerminal),
             ("scene motion", SettingsPage::AppearanceEffects),
+            ("waifu overlay", SettingsPage::AppearanceEffects),
             ("blur", SettingsPage::AppearanceEffects),
             ("theme library", SettingsPage::AppearanceThemes),
             ("import theme", SettingsPage::AppearanceThemes),

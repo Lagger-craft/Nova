@@ -32,7 +32,11 @@ use gentle_core::waifu::{
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
 
-use crate::shared::ui;
+use crate::shared::{themes, ui};
+
+mod setting;
+
+use setting::{SETTINGS_KEY, encode_shown, parse_shown};
 
 const WIDTH: f32 = 260.;
 /// 260 × 1364/934 ≈ 380, the art's portrait ratio.
@@ -72,6 +76,9 @@ struct Overlay {
     /// normal → dodging → normal, with its debounce (S6/T4).
     #[cfg(target_os = "linux")]
     placement: OverlayPlacement,
+    /// Whether the placement watch loop already runs (S6/T4).
+    #[cfg(target_os = "linux")]
+    placement_watch: bool,
 }
 
 /// The one layer surface, and the output it was created on.
@@ -97,8 +104,30 @@ fn ensure_global(cx: &mut App) {
             surface: None,
             #[cfg(target_os = "linux")]
             placement: OverlayPlacement::new(),
+            #[cfg(target_os = "linux")]
+            placement_watch: false,
         });
     }
+}
+
+/// Whether the user chose to show the overlay; on until settings say otherwise.
+struct WaifuShown(bool);
+
+impl Global for WaifuShown {}
+
+/// The app's own `settings.json`, when it exists and reads.
+fn settings_json() -> Option<String> {
+    themes::store_path().and_then(|path| std::fs::read_to_string(path).ok())
+}
+
+/// Whether the persisted settings show the overlay (default on).
+fn persisted_shown() -> bool {
+    settings_json().is_none_or(|text| parse_shown(&text))
+}
+
+/// Whether the overlay is shown now.
+pub fn shown(cx: &App) -> bool {
+    cx.try_global::<WaifuShown>().is_none_or(|shown| shown.0)
 }
 
 /// Idempotent: both the overlay and the hotkey can ask for the bridge.
@@ -168,10 +197,43 @@ fn apply(event: WaifuEvent, cx: &mut App) {
     }
 }
 
-/// Open the one overlay surface. Starting without art is fine: every frame
-/// falls back to a plain coloured shape.
+/// Open the one overlay surface when the setting shows it. Starting without
+/// art is fine: every frame falls back to a plain coloured shape.
 pub fn init(cx: &mut App) {
     ensure_bridge(cx);
+    let show = persisted_shown();
+    cx.set_global(WaifuShown(show));
+    if show {
+        open_overlay(cx);
+    }
+}
+
+/// Show or hide the overlay and save the choice. Hiding closes the surfaces
+/// that are open; showing again opens a fresh one.
+pub fn set_shown(show: bool, cx: &mut App) {
+    ensure_bridge(cx);
+    cx.set_global(WaifuShown(show));
+    if let Some(path) = themes::store_path()
+        && let Err(err) = themes::write_key(&path, SETTINGS_KEY, encode_shown(show))
+    {
+        eprintln!("nova: could not save whether the waifu overlay shows: {err}");
+    }
+    if show {
+        open_overlay(cx);
+    } else {
+        close_overlay(cx);
+    }
+}
+
+/// Open the overlay surface when it is not already open.
+fn open_overlay(cx: &mut App) {
+    ensure_global(cx);
+    if cx
+        .try_global::<Overlay>()
+        .is_some_and(|overlay| overlay.view_entity.is_some())
+    {
+        return;
+    }
     let display = requested_display(cx);
     let (handle, view, layered) = match open_layer_surface(cx, display, None) {
         Ok((handle, view)) => (handle, view, true),
@@ -202,7 +264,28 @@ pub fn init(cx: &mut App) {
         // Only the layer surface can be moved between outputs, and only its
         // session has anything to ask (S6/T4).
         cx.global_mut::<Overlay>().surface = Some(Surface { handle, display });
+        cx.global_mut::<Overlay>().placement = OverlayPlacement::new();
         start_placement_watch(cx);
+    }
+}
+
+/// Close every overlay surface; the next show opens a fresh one.
+fn close_overlay(cx: &mut App) {
+    ensure_global(cx);
+    let handles: Vec<AnyWindowHandle> = {
+        let mut open = surfaces();
+        std::mem::take(&mut *open)
+    };
+    for handle in handles {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    let overlay = cx.global_mut::<Overlay>();
+    overlay.view = None;
+    overlay.view_entity = None;
+    #[cfg(target_os = "linux")]
+    {
+        overlay.surface = None;
+        overlay.placement = OverlayPlacement::new();
     }
 }
 
@@ -445,6 +528,10 @@ fn start_placement_watch(cx: &mut App) {
     if std::env::var_os("NIRI_SOCKET").is_none_or(|socket| socket.is_empty()) {
         return;
     }
+    if cx.global::<Overlay>().placement_watch {
+        return;
+    }
+    cx.global_mut::<Overlay>().placement_watch = true;
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(PLACEMENT_POLL).await;

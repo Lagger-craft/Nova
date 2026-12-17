@@ -168,6 +168,8 @@
   "settings.appearance.theme.motion_note_saving": "Saving power: scenes hold still.",
   "settings.appearance.theme.animate_unfocused": "Animate in the background",
   "settings.appearance.theme.animate_unfocused_hint": "Keep scenes and Agent UI motion running while the app isn't in front. Uses more battery.",
+  "settings.appearance.theme.waifu_overlay": "Show the waifu overlay",
+  "settings.appearance.theme.waifu_overlay_hint": "The floating companion in the corner that lip-syncs to voice. Turn it off to hide it.",
   "settings.appearance.theme.typing_kisses": "Typing kisses",
   "settings.appearance.theme.typing_kisses_auto": "Auto",
   "settings.appearance.theme.typing_kisses_summary_auto": "Kisses float up as you type, unless the system reduces motion.",

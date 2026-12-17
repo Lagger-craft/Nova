@@ -30,6 +30,9 @@ pub const MIRROR_SETTINGS_KEY: &str = "live2dMirrorSessionState";
 pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
 /// The character the avatar window opens with.
 pub const CHARACTER_ID: &str = "shuangxian";
+/// How recently a pet-view client must have connected for its connection to
+/// still count as the window Nova just opened (seconds).
+pub const PET_CLIENT_FRESH_SECS: u64 = 120;
 /// The description the agent's `mcp list` shows for this server.
 pub const DESCRIPTION: &str = "LangCore Live2D Studio avatar: link the assistant to a Live2D character \
 (switch characters, set expressions and state, and perform clips) through the studio's Agent \
@@ -268,21 +271,30 @@ pub fn encode_mirror_enabled(enabled: bool) -> Value {
 
 /// Whether Nova should open the avatar window as it starts: the integration
 /// is registered, the user kept the toggle on, this process has not opened it
-/// yet, and no pet-view client is already connected (the body is already on
-/// screen).
+/// yet, and no pet-view client connected recently (a fresh connection means
+/// the body was just opened, e.g. by a quick Nova restart; a stale one must not
+/// block because its window is gone).
 pub fn should_open_avatar_window(
     registered: bool,
     toggle_on: bool,
     already_opened: bool,
-    pet_client_connected: bool,
+    recent_pet_client_seconds_ago: Option<u64>,
 ) -> bool {
-    registered && toggle_on && !already_opened && !pet_client_connected
+    let fresh_pet_client =
+        recent_pet_client_seconds_ago.is_some_and(|age| age < PET_CLIENT_FRESH_SECS);
+    registered && toggle_on && !already_opened && !fresh_pet_client
 }
 
-/// Whether any client the bridge reports plays the pet view (`role: "pet"`),
-/// meaning the avatar body is already visible somewhere.
-pub fn status_has_pet_client(status: &BridgeStatus) -> bool {
-    status.clients.iter().any(|client| client.role == "pet")
+/// The minimum number of seconds since any pet-view client (`role: "pet"`)
+/// reported its `connectedAt`, or `None` when no pet client has a timestamp.
+pub fn pet_client_age_seconds(status: &BridgeStatus, now_ms: u64) -> Option<u64> {
+    status
+        .clients
+        .iter()
+        .filter(|client| client.role == "pet")
+        .filter_map(|client| client.connected_at)
+        .map(|connected_at| now_ms.saturating_sub(connected_at) / 1000)
+        .min()
 }
 
 /// Whether the persisted app settings JSON opens the avatar window on startup:
@@ -309,6 +321,8 @@ pub struct StatusClient {
     pub primary: bool,
     #[serde(default)]
     pub role: String,
+    #[serde(default, rename = "connectedAt")]
+    pub connected_at: Option<u64>,
     #[serde(default, rename = "characterId")]
     pub character_id: String,
     #[serde(default, rename = "availableCharacters")]
@@ -490,6 +504,7 @@ mod tests {
         assert_eq!(client.client_id, "studio-1");
         assert!(client.primary);
         assert_eq!(client.role, "studio");
+        assert_eq!(client.connected_at, Some(1_730_000_000_000));
         assert_eq!(client.character_id, "shuangxian");
         assert_eq!(client.available_characters, vec!["shuangxian", "seria"]);
     }
@@ -681,37 +696,65 @@ mod tests {
     }
 
     #[test]
-    fn the_avatar_window_opens_only_when_registered_toggled_on_not_opened_yet_and_no_pet_is_connected()
-     {
-        assert!(should_open_avatar_window(true, true, false, false));
-        for (registered, toggle, opened, pet_connected) in [
-            (false, true, false, false),
-            (true, false, false, false),
-            (true, true, true, false),
-            (true, true, false, true),
-            (false, false, true, true),
+    fn the_avatar_window_skips_only_for_a_fresh_pet_client() {
+        assert!(should_open_avatar_window(true, true, false, None));
+        assert!(!should_open_avatar_window(true, true, false, Some(30)));
+        assert!(should_open_avatar_window(true, true, false, Some(600)));
+        assert!(
+            should_open_avatar_window(true, true, false, Some(PET_CLIENT_FRESH_SECS)),
+            "a connection at the boundary is no longer fresh"
+        );
+        assert!(!should_open_avatar_window(
+            true,
+            true,
+            false,
+            Some(PET_CLIENT_FRESH_SECS - 1)
+        ));
+        for (registered, toggle, opened, age) in [
+            (false, true, false, None),
+            (true, false, false, None),
+            (true, true, true, None),
+            (false, false, true, Some(600)),
         ] {
-            assert!(!should_open_avatar_window(
-                registered,
-                toggle,
-                opened,
-                pet_connected
-            ));
+            assert!(!should_open_avatar_window(registered, toggle, opened, age));
         }
     }
 
     #[test]
-    fn a_status_with_a_pet_client_means_the_body_is_already_visible() {
-        assert!(!status_has_pet_client(&BridgeStatus::default()));
-        let studio_only =
-            parse_status(r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio"}]}"#)
-                .expect("valid status");
-        assert!(!status_has_pet_client(&studio_only));
-        let with_pet = parse_status(
-            r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio"},{"clientId":"pet-1","role":"pet"}]}"#,
+    fn pet_client_age_is_the_minimum_since_a_pet_connected() {
+        const NOW_MS: u64 = 1_730_000_100_000;
+        assert_eq!(
+            pet_client_age_seconds(&BridgeStatus::default(), NOW_MS),
+            None
+        );
+        let studio_only = parse_status(
+            r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio","connectedAt":1730000000000}]}"#,
         )
         .expect("valid status");
-        assert!(status_has_pet_client(&with_pet));
+        assert_eq!(pet_client_age_seconds(&studio_only, NOW_MS), None);
+        let fresh_pet = parse_status(
+            r#"{"ok":true,"clients":[{"clientId":"studio-1","role":"studio","connectedAt":1730000000000},{"clientId":"pet-1","role":"pet","connectedAt":1730000070000}]}"#,
+        )
+        .expect("valid status");
+        assert_eq!(pet_client_age_seconds(&fresh_pet, NOW_MS), Some(30));
+        let stale_pet = parse_status(
+            r#"{"ok":true,"clients":[{"clientId":"pet-1","role":"pet","connectedAt":1729999500000}]}"#,
+        )
+        .expect("valid status");
+        assert_eq!(pet_client_age_seconds(&stale_pet, NOW_MS), Some(600));
+        let two_pets = parse_status(
+            r#"{"ok":true,"clients":[{"clientId":"pet-1","role":"pet","connectedAt":1730000000000},{"clientId":"pet-2","role":"pet","connectedAt":1730000080000}]}"#,
+        )
+        .expect("valid status");
+        assert_eq!(pet_client_age_seconds(&two_pets, NOW_MS), Some(20));
+        let pet_without_timestamp =
+            parse_status(r#"{"ok":true,"clients":[{"clientId":"pet-1","role":"pet"}]}"#)
+                .expect("valid status");
+        assert_eq!(
+            pet_client_age_seconds(&pet_without_timestamp, NOW_MS),
+            None,
+            "a pet client with no connectedAt cannot prove it is fresh"
+        );
     }
 
     #[test]

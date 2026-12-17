@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gentle_core::live2d::{
     AvatarState, BridgeStatus, CHARACTER_ID, DEFAULT_BRIDGE_URL, DEFAULT_PORT, DevServerLaunch,
@@ -15,8 +15,8 @@ use gentle_core::live2d::{
     avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
     encode_open_window_on_start, mcp_add_argv, parse_dev_server_state, parse_mirror_enabled,
-    parse_open_window_on_start, parse_status, pet_url_on_port, should_autostart_dev_server,
-    should_open_avatar_window, state_body, state_url, status_has_pet_client, status_url,
+    parse_open_window_on_start, parse_status, pet_client_age_seconds, pet_url_on_port,
+    should_autostart_dev_server, should_open_avatar_window, state_body, state_url, status_url,
     studio_folder,
 };
 use serde_json::Value;
@@ -756,19 +756,31 @@ fn open_avatar_window() {
     }
 }
 
+/// Current wall-clock time in Unix milliseconds.
+fn now_ms() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+}
+
 /// Opens the avatar window at most once per app process, and only while the
 /// integration is registered, the Settings toggle is on, and no pet-view
-/// client is already connected to the bridge (the body is already visible).
-/// A status fetch that fails fails open: the open still proceeds.
+/// client connected within the last `PET_CLIENT_FRESH_SECS` seconds (a
+/// fresh connection means the body was just opened; a stale one is a leftover
+/// socket whose window is gone and must not block). A status fetch that fails
+/// fails open: the open still proceeds.
 fn open_avatar_window_once(registered: bool) {
     let toggle_on = open_window_on_start();
     let already_opened = AVATAR_WINDOW_OPENED.load(Ordering::Acquire);
-    if !should_open_avatar_window(registered, toggle_on, already_opened, false) {
+    if !should_open_avatar_window(registered, toggle_on, already_opened, None) {
         return;
     }
-    let pet_connected =
-        fetch_bridge(DEFAULT_BRIDGE_URL).is_some_and(|status| status_has_pet_client(&status));
-    if !should_open_avatar_window(registered, toggle_on, already_opened, pet_connected) {
+    let pet_age = now_ms().and_then(|now_ms| {
+        let status = fetch_bridge(DEFAULT_BRIDGE_URL)?;
+        pet_client_age_seconds(&status, now_ms)
+    });
+    if !should_open_avatar_window(registered, toggle_on, already_opened, pet_age) {
         return;
     }
     if AVATAR_WINDOW_OPENED

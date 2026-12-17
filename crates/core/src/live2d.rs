@@ -228,11 +228,12 @@ impl AvatarState {
     }
 }
 
-/// The expression the avatar wears while a state is active, or `None` to
-/// keep the pack's default.
+/// The expression the avatar wears while a state is active. States with no
+/// expression of their own reset the bridge to the pack's `default`, so a
+/// previous speaking expression does not stay as the mouth's base.
 pub fn state_expression(state: AvatarState) -> Option<&'static str> {
     match state {
-        AvatarState::Idle | AvatarState::Listening => None,
+        AvatarState::Idle | AvatarState::Listening => Some("default"),
         AvatarState::Thinking => Some("focused"),
         AvatarState::Speaking => Some("happy"),
     }
@@ -354,8 +355,11 @@ pub fn idle_keyframes(duration_sec: f64) -> Vec<Value> {
 /// The JSON body for `POST /api/agent/perform` with a text-only speech clip
 /// whose visemes the studio derives from `text` over `duration_sec`, plus the
 /// gesture keyframes that sway the body and raise the arms while it speaks.
+/// It asks for `interrupt` mode so speech starts at once instead of queueing
+/// behind the long idle clips.
 pub fn perform_body(text: &str, duration_sec: f64) -> Value {
     json!({
+        "mode": "interrupt",
         "speech": {"text": text, "durationSec": duration_sec},
         "durationSec": duration_sec,
         "keyframes": speaking_keyframes(duration_sec),
@@ -715,12 +719,12 @@ mod tests {
         assert_eq!(AvatarState::Speaking.as_str(), "speaking");
         assert_eq!(
             state_body(AvatarState::Idle),
-            serde_json::json!({"state": "idle"}),
-            "idle keeps the pack's default expression"
+            serde_json::json!({"state": "idle", "expression": "default"}),
+            "idle resets the speaking expression"
         );
         assert_eq!(
             state_body(AvatarState::Listening),
-            serde_json::json!({"state": "listening"})
+            serde_json::json!({"state": "listening", "expression": "default"})
         );
         assert_eq!(
             state_body(AvatarState::Thinking),
@@ -734,8 +738,8 @@ mod tests {
 
     #[test]
     fn each_avatar_state_maps_to_its_bridge_expression() {
-        assert_eq!(state_expression(AvatarState::Idle), None);
-        assert_eq!(state_expression(AvatarState::Listening), None);
+        assert_eq!(state_expression(AvatarState::Idle), Some("default"));
+        assert_eq!(state_expression(AvatarState::Listening), Some("default"));
         assert_eq!(state_expression(AvatarState::Thinking), Some("focused"));
         assert_eq!(state_expression(AvatarState::Speaking), Some("happy"));
     }
@@ -775,6 +779,11 @@ mod tests {
         assert_eq!(
             body["speech"],
             serde_json::json!({"text": "Hola, ¿cómo estás?", "durationSec": 4.0})
+        );
+        assert_eq!(
+            body["mode"],
+            serde_json::json!("interrupt"),
+            "speech barges in ahead of the queued idle clips"
         );
         assert_eq!(body["durationSec"], serde_json::json!(4.0));
         let keyframes = body["keyframes"].as_array().expect("keyframes array");

@@ -48,6 +48,8 @@ pub struct Snapshot {
     pub skipped_release: Option<String>,
     /// A newer Engram release than the one the app runs.
     pub engram_update: Option<crate::features::updates::UpdateOffer>,
+    /// Advertencia de que el modelo actual no tiene visión (no puede ver pantalla).
+    pub vision_warning: bool,
 }
 
 impl Snapshot {
@@ -192,6 +194,7 @@ pub fn read_snapshot(agent: &Path, config: &Path, cwd: &Path) -> Snapshot {
         managed: false,
         skipped_release: None,
         engram_update: None,
+        vision_warning: false,
     }
 }
 

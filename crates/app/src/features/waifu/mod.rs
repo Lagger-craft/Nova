@@ -918,6 +918,99 @@ impl Render for WaifuView {
     }
 }
 
+/// Personaje integrado dentro de la ventana principal de Nova (no como
+/// overlay separado). Renderiza las mismas cuatro animaciones (idle,
+/// talking, blink, talking+blink) con respiración y opacidad que reaccionan
+/// al estado actual. Se lee el estado del global [`Overlay`] como hace
+/// [`WaifuView`], pero se dibuja como un elemento GPUI cualquiera dentro de
+/// la ventana principal, para cumplir S9 y S15: el personaje vive dentro de
+/// la app, no fuera de ella.
+pub struct CharacterView {
+    frames: Frames,
+    blink: BlinkScheduler,
+}
+
+impl CharacterView {
+    pub fn new() -> Self {
+        Self {
+            frames: Frames::load(),
+            blink: BlinkScheduler::new(BLINK_PERIOD_MS, BLINK_DURATION_MS, BLINK_FIRST_MS),
+        }
+    }
+}
+
+impl Render for CharacterView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = cx.global::<Overlay>().state;
+        let now_ms = (ui::live_clock() * 1_000.) as u64;
+        let eyes_closed = self.blink.tick(now_ms);
+        let mouth = if state == WaifuState::Speaking {
+            let overlay = cx.global::<Overlay>();
+            match (&overlay.envelope, overlay.speech_started_at) {
+                (Some(envelope), Some(started)) => {
+                    mouth_open_from_envelope(envelope, started.elapsed().as_millis() as u64)
+                }
+                _ => mouth_open(now_ms, DEFAULT_MOUTH_INTERVAL_MS),
+            }
+        } else {
+            false
+        };
+        let frame = pick_frame(mouth, eyes_closed);
+        let phase = (now_ms as f32 / 900.) * std::f32::consts::TAU;
+        let scale = if state == WaifuState::Listening {
+            1. + 0.02 * phase.sin()
+        } else {
+            1.
+        };
+        let opacity = match state {
+            WaifuState::Listening => 0.85 + 0.15 * ((phase.sin() + 1.) / 2.),
+            WaifuState::Speaking => 0.96,
+            WaifuState::Idle => 1.,
+        };
+        let art = match self.frames.get(frame) {
+            Some(image) => img(image.clone())
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => {
+                let color: Hsla = rgb(match state {
+                    WaifuState::Idle => 0x6c71c4,
+                    WaifuState::Listening => 0xb58900,
+                    WaifuState::Speaking => 0x859900,
+                })
+                .into();
+                div()
+                    .size_full()
+                    .rounded(px(18.))
+                    .bg(color)
+                    .into_any_element()
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| ui::request_frame_in(FRAME_DELAY, window, cx),
+                )
+                .size_0()
+                .absolute(),
+            )
+            .child(
+                div()
+                    .w(px(WIDTH * scale))
+                    .h(px(HEIGHT * scale))
+                    .opacity(opacity)
+                    .child(art),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Overlay, apply, ensure_global};

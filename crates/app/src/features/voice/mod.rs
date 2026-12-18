@@ -59,6 +59,19 @@ pub fn is_recording() -> bool {
     RECORDING.load(Ordering::Acquire)
 }
 
+/// The one process-wide continuous-listening state (S13): the microphone
+/// stays on and the assistant decides via VAD whether speech is addressed to
+/// it or to other people.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_listening(listening: bool) {
+    LISTENING.store(listening, Ordering::Release);
+}
+
+pub fn is_listening() -> bool {
+    LISTENING.load(Ordering::Acquire)
+}
+
 /// Whether the voice feature (STT and TTS) is enabled by configuration.
 pub fn enabled() -> bool {
     gentle_core::voice::config_from_env()

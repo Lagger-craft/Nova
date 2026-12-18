@@ -35,7 +35,6 @@ mod maestro;
 mod mcp;
 mod miniatures;
 mod models;
-mod music;
 mod navigation;
 mod notifications;
 mod packages;
@@ -52,7 +51,6 @@ mod snapshot;
 mod telemetry;
 mod theme;
 mod todo_style;
-mod tower;
 mod upgrade;
 mod view;
 mod workspaces;
@@ -134,10 +132,6 @@ pub struct SettingsView {
     live2d: live2d::Live2d,
     /// MCP servers: the add form, the job running and its log.
     mcp: mcp::Mcp,
-    /// Music (gentle-stream): what was found, the job running and its log.
-    music: music::Music,
-    /// Gentle Tower: whether its web app is there, building it.
-    tower: tower::Tower,
     /// Devices: the switches, what this machine has, an install running.
     devices: devices::Devices,
     /// Browser: the browsers found on this machine.
@@ -326,8 +320,6 @@ impl SettingsView {
             maestro: maestro::Maestro::default(),
             live2d: live2d::Live2d::default(),
             mcp: mcp::Mcp::new(window, cx),
-            music: music::Music::default(),
-            tower: tower::Tower::default(),
             devices: devices::Devices::default(),
             browsers: browser::Browsers::default(),
             engram: upgrade::EngramUpdate::default(),
@@ -363,8 +355,6 @@ impl SettingsView {
         this.page_opened(this.page, cx);
         this.refresh_maestro(cx);
         this.refresh_live2d(cx);
-        this.refresh_music(cx);
-        this.refresh_tower(cx);
         this.refresh_devices(cx);
         this.refresh_browsers(cx);
         this.refresh_runs_on(cx);
@@ -467,11 +457,6 @@ impl SettingsView {
     /// `/gentle:persona` opens Agents' Gentle AI page, where the persona is.
     pub(crate) fn show_persona(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(SettingsPage::AgentsGentleAi, cx);
-    }
-
-    /// `/gentle:music` when the player is not installed or usable.
-    pub(crate) fn show_music(&mut self, cx: &mut Context<Self>) {
-        self.navigate_to(SettingsPage::IntegrationsMusic, cx);
     }
 
     /// Reuse a single navigation path for the sidebar, compact picker and search.

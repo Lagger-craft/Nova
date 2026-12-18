@@ -141,8 +141,6 @@ pub(super) enum SettingsPage {
     IntegrationsMcp,
     IntegrationsMaestro,
     IntegrationsLive2d,
-    IntegrationsMusic,
-    IntegrationsTower,
     RemoteAccess,
     NotificationsAlerts,
     NotificationsWater,
@@ -167,7 +165,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 32] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -190,8 +188,6 @@ impl SettingsPage {
         Self::IntegrationsMcp,
         Self::IntegrationsMaestro,
         Self::IntegrationsLive2d,
-        Self::IntegrationsMusic,
-        Self::IntegrationsTower,
         Self::RemoteAccess,
         Self::NotificationsAlerts,
         Self::NotificationsWater,
@@ -360,20 +356,6 @@ impl SettingsPage {
                 "settings.nav.integrations.live2d",
                 "settings.nav.integrations.live2d.description",
                 "langcore live2d avatar character vtuber shuangxian studio bridge",
-            ),
-            Self::IntegrationsMusic => (
-                C::Integrations,
-                "settings-nav-integrations-music",
-                "settings.nav.integrations.music",
-                "settings.nav.integrations.music.description",
-                "music gentle stream player instruments soundfont",
-            ),
-            Self::IntegrationsTower => (
-                C::Integrations,
-                "settings-nav-integrations-tower",
-                "settings.nav.integrations.tower",
-                "settings.nav.integrations.tower.description",
-                "tower gentle tower sessions building floors",
             ),
             Self::RemoteAccess => (
                 C::RemoteAccess,
@@ -872,8 +854,6 @@ mod tests {
             ("mcp servers", SettingsPage::IntegrationsMcp),
             ("maestro", SettingsPage::IntegrationsMaestro),
             ("langcore live2d", SettingsPage::IntegrationsLive2d),
-            ("soundfont", SettingsPage::IntegrationsMusic),
-            ("tower", SettingsPage::IntegrationsTower),
             ("terminal theme", SettingsPage::AppearanceTerminal),
             ("banner", SettingsPage::AppearanceTerminal),
             ("scene motion", SettingsPage::AppearanceEffects),

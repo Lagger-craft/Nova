@@ -65,7 +65,7 @@ pub enum PaneKind {
     /// A whiteboard ([`crate::features::canvas::CanvasView`]); the pane's
     /// path is its file.
     Canvas,
-    /// Gentle Tower ([`crate::features::tower::TowerView`]).
+    /// Gentle Tower pane (kept for compatibility; no active backend).
     Tower,
     /// A live browser stage; never part of a saved workspace.
     #[serde(skip)]

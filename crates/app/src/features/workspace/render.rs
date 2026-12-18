@@ -679,12 +679,6 @@ impl Render for Workspace {
                                             )
                                         },
                                     )
-                                    .when(title_utilities || self.music.read(cx).is_open(), |d| {
-                                        d.children(crate::features::music::title_button(
-                                            &self.music,
-                                            cx,
-                                        ))
-                                    })
                                     .when(title_utilities && original_controls, |d| {
                                         d.children(self.render_devices_button(cx))
                                     })

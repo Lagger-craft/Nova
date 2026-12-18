@@ -1160,8 +1160,8 @@ pub(super) mod tests {
     };
 
     use super::super::{
-        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, TabLayout,
-        TabSelection, Workspace,
+        DevicePanel, Invisible, Notices, Pane, PaneFactories, PaneItem, TabLayout, TabSelection,
+        Workspace,
     };
 
     use crate::features::settings::SettingsView;
@@ -1480,7 +1480,6 @@ pub(super) mod tests {
                         tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
-                        music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
                         focus: cx.focus_handle(),
                         right_sidebar_focus: cx.focus_handle(),

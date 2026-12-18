@@ -34,7 +34,6 @@ use crate::features::review::{ReviewEvent, ReviewView};
 use crate::features::session::{AgentsTab, ForkEvent, ForkView, SessionEvent, SessionView};
 use crate::features::sessions::{OpenTab, SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
-use crate::features::tower::TowerView;
 use crate::features::usage::{UsageEvent, UsageView};
 use crate::features::welcome::{WelcomeEvent, WelcomeView};
 use crate::features::workspaces::{
@@ -86,7 +85,6 @@ use menu::{OpenMenu, WorkspaceRename};
 use leader::LeaderSelection;
 
 use crate::features::devices::{DevicePanel, DevicePanelEvent};
-use crate::features::music::{Music, MusicChanged};
 use layout::*;
 use stages::Stage;
 
@@ -643,8 +641,6 @@ pub struct Workspace {
     /// Folders last opened or closed as workspaces (canonical), most recent
     /// first; saved with the workspaces.
     recent_folders: Vec<PathBuf>,
-    /// gentle-stream, behind the title bar's ♪ button.
-    music: Entity<Music>,
     /// Simulators and emulators, docked at the right or floating.
     devices: Entity<DevicePanel>,
     /// The window's keyboard focus when no pane owns it: an empty workspace
@@ -705,11 +701,9 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder(language::text(cx, "workspace.tabs.search_placeholder"))
         });
-        let music = cx.new(|cx| Music::new(window, cx));
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
             cx.on_app_quit(|this, cx| {
-                this.music.read(cx).shutdown();
                 this.save_now(cx);
                 // The app exits before any tab is released: ask every backend
                 // to stop now. A moment's wait lets the launchers pass SIGTERM
@@ -760,9 +754,6 @@ impl Workspace {
                     cx.notify();
                 })
             },
-            // The ♪ button's look follows the player; the player's own panel
-            // redraws itself (its spectrum) without redrawing the window.
-            cx.subscribe(&music, |_, _, _: &MusicChanged, cx| cx.notify()),
             cx.subscribe_in(
                 &devices,
                 window,
@@ -845,7 +836,6 @@ impl Workspace {
             tab_list: sidebars::TabList::new(cx),
             closed: Vec::new(),
             recent_folders: saved.recent_folders,
-            music,
             devices,
             focus: cx.focus_handle(),
             shell_check: Default::default(),

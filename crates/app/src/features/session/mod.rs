@@ -42,6 +42,7 @@ mod submit;
 pub mod thinking_view;
 pub mod todo_style;
 mod view;
+pub use view::character_main::CharacterMainView;
 pub use view::todo_styles::{TodoBrief, tab_ring};
 #[cfg(test)]
 mod view_tests;

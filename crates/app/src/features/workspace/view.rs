@@ -4,6 +4,7 @@ use super::badge::{Mark, workspace_avatar};
 use super::menu::WorkspaceMenuSource;
 use super::tab_panel::TabMenu;
 use super::*;
+use crate::features::session::CharacterMainView;
 use crate::shared::button::ActionButton;
 use crate::shared::language;
 use gpui_kit::component::Selectable as _;
@@ -1050,44 +1051,8 @@ impl Workspace {
                 None => div().into_any_element(),
             },
             // No workspace yet: the explorer chooses the first one.
-            None if self.spaces.is_empty() => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(ui::muted())
-                .child(language::text(cx, "workspace.empty.no_workspace"))
-                .child(
-                    ActionButton::new("empty-open-folder")
-                        .primary()
-                        .small()
-                        .icon(Icon::new(IconName::FolderOpen))
-                        .label(language::text(cx, "workspace.open_folder"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_open_explorer(&OpenExplorer, window, cx)
-                        })),
-                )
-                .into_any_element(),
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(ui::muted())
-                .child(language::text(cx, "workspace.empty.no_agents"))
-                .child(
-                    ActionButton::new("empty-new-tab")
-                        .primary()
-                        .small()
-                        .icon(Icon::new(IconName::Plus))
-                        .label(language::text(cx, "workspace.empty.open_agent"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)),
-                        ),
-                )
-                .into_any_element(),
+            // Sin workspace ni pestaña: mostrar el personaje integrado en la app (S9, S15).
+            _ => cx.new(|cx| CharacterMainView::new(cx)).into_any_element(),
         }
     }
 }
@@ -1252,8 +1217,8 @@ pub(super) mod tests {
     use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, WindowOptions};
 
     use super::super::{
-        DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, PaneKind, PaneTree,
-        Space, Tab, TabLayout, TabState, Workspace,
+        DevicePanel, Invisible, Notices, Pane, PaneFactories, PaneItem, PaneKind, PaneTree, Space,
+        Tab, TabLayout, TabState, Workspace,
     };
 
     pub(in crate::features::workspace) fn workspace_window(
@@ -1338,7 +1303,6 @@ pub(super) mod tests {
                         tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         closed: Vec::new(),
                         recent_folders: Vec::new(),
-                        music: cx.new(|cx| Music::new(window, cx)),
                         devices: cx.new(DevicePanel::new),
                         focus: cx.focus_handle(),
                         right_sidebar_focus: cx.focus_handle(),
@@ -2138,7 +2102,6 @@ pub(super) mod tests {
                             resume_welcome: None,
                             drop_hint: None,
                             closed: Vec::new(),
-                            music: cx.new(|cx| Music::new(window, cx)),
                             devices: cx.new(DevicePanel::new),
                             focus: cx.focus_handle(),
                             right_sidebar_focus: cx.focus_handle(),

@@ -13,10 +13,8 @@ mod fetch;
 mod gentle;
 pub mod live2d;
 pub mod maestro;
-pub mod music;
 mod probe;
 mod remote;
-pub mod tower;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

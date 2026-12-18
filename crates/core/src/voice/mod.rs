@@ -29,6 +29,9 @@ pub const ENV_KOKORO_VOICE: &str = "NOVA_KOKORO_VOICE";
 pub const ENV_KOKORO_LANG: &str = "NOVA_KOKORO_LANG";
 pub const ENV_MAX_SECONDS: &str = "NOVA_VOICE_MAX_SECONDS";
 pub const ENV_MIC_DEVICE: &str = "NOVA_MIC_DEVICE";
+/// Opcional: URL de API remota para STT (evita carga local de voxtype).
+/// Si se configura, se usa en lugar de voxtype local.
+pub const ENV_STT_API_URL: &str = "NOVA_STT_API_URL";
 pub const ENV_ESPEAK_LIBRARY: &str = "NOVA_ESPEAK_LIBRARY";
 pub const ENV_ESPEAK_DATA: &str = "NOVA_ESPEAK_DATA";
 
@@ -408,6 +411,66 @@ pub fn wav_frame_count(bytes: &[u8]) -> Option<usize> {
     None
 }
 
+/// Voice Activity Detection by RMS energy (S13): returns true when the
+/// audio's root-mean-square amplitude exceeds threshold (0.0–1.0), meaning
+/// someone is likely speaking. Pure and deterministic: no IO, no clock.
+pub fn vad_energy(samples: &[f32], threshold: f32) -> bool {
+    if samples.is_empty() {
+        return false;
+    }
+    let sum: f32 = samples.iter().map(|s| s * s).sum();
+    let rms = (sum / samples.len() as f32).sqrt();
+    rms > threshold
+}
+
+/// Default RMS threshold for voice activity: loud enough to ignore room tone
+/// and quiet background, sensitive enough to catch soft speech.
+pub const VAD_DEFAULT_THRESHOLD: f32 = 0.02;
+
+/// Voice Activity Detection on a WAV file (S13): reads the PCM data and returns true when
+/// speech energy is detected. Used by the continuous
+/// listening loop to decide whether to start a full transcription.
+pub fn vad_wav(wav: &Path, threshold: f32) -> Result<bool, VoiceError> {
+    let bytes = std::fs::read(wav)
+        .map_err(|err| VoiceError::new(format!("failed to read WAV for VAD ({err})")))?;
+    let frames = wav_frame_count(&bytes).ok_or_else(|| VoiceError::new("invalid WAV for VAD"))?;
+    if frames == 0 {
+        return Ok(false);
+    }
+    // Find the data chunk and decode i16 PCM samples to f32.
+    let mut offset = 12usize;
+    let mut samples: Vec<f32> = Vec::with_capacity(frames);
+    while offset + 8 <= bytes.len() {
+        let size_val: [u8; 4] = bytes[offset + 4..offset + 8]
+            .try_into()
+            .map_err(|_| VoiceError::new("invalid WAV size"))?;
+        let size = u32::from_le_bytes(size_val) as usize;
+        let data_start = offset
+            .checked_add(8)
+            .ok_or_else(|| VoiceError::new("invalid WAV offset"))?;
+        let data_end = data_start
+            .checked_add(size)
+            .ok_or_else(|| VoiceError::new("invalid WAV end"))?;
+        if data_end > bytes.len() {
+            break;
+        }
+        if &bytes[offset..offset + 4] == b"data" {
+            for i in (data_start..data_end).step_by(2) {
+                if i + 2 > data_end {
+                    break;
+                }
+                let raw = i16::from_le_bytes([bytes[i], bytes[i + 1]]);
+                samples.push(raw as f32 / 32768.0);
+            }
+            break;
+        }
+        offset = data_end
+            .checked_add(size % 2)
+            .ok_or_else(|| VoiceError::new("invalid WAV next offset"))?;
+    }
+    Ok(vad_energy(&samples, threshold))
+}
+
 /// How the voice hotkey reaches the conversation for one session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VoiceMode {
@@ -534,6 +597,8 @@ pub struct VoiceConfig {
     pub voice: String,
     pub lang: String,
     pub max_seconds: f32,
+    /// Opcional: URL de API remota para STT (evita carga local de voxtype).
+    pub stt_api_url: Option<String>,
 }
 
 /// Pure resolver: `getenv` abstracts the environment so every precedence and
@@ -567,12 +632,15 @@ pub fn resolve_config(
         }
         _ => DEFAULT_MAX_SECONDS,
     };
+    let stt_api_url = non_empty(getenv(ENV_STT_API_URL));
+
     Ok(VoiceConfig {
         enabled,
         model_dir,
         voice,
         lang,
         max_seconds,
+        stt_api_url,
     })
 }
 

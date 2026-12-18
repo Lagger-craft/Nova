@@ -398,8 +398,8 @@ mod tests {
 
     use super::super::tab_panel::tests::with_workspace;
     use super::{
-        Closed, DevicePanel, Invisible, Music, Notices, Pane, PaneFactories, PaneItem, PaneKind,
-        PaneTree, SavedPane, SavedTab, Slot, Space, SplitAxis, Tab, TabLayout, TabState, Workspace,
+        Closed, DevicePanel, Invisible, Notices, Pane, PaneFactories, PaneItem, PaneKind, PaneTree,
+        SavedPane, SavedTab, Slot, Space, SplitAxis, Tab, TabLayout, TabState, Workspace,
         closed_placement,
     };
     use crate::shared::pane::PaneId;
@@ -556,7 +556,6 @@ mod tests {
                     tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: vec![closed],
                     recent_folders: Vec::new(),
-                    music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
                     right_sidebar_focus: cx.focus_handle(),

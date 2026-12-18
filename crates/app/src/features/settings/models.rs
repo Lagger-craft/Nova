@@ -34,6 +34,17 @@ pub(super) fn models_section(s: &Snapshot, cx: &App) -> Div {
             s.enabled_models.join(", ")
         },
     ))
+    .child(if s.vision_warning {
+        div()
+            .pt_2()
+            .child(note(
+                Tone::Danger,
+                language::text(cx, "settings.models.vision_warning"),
+            ))
+            .into_any_element()
+    } else {
+        div().into_any_element()
+    })
 }
 
 pub(super) fn providers_section(s: &Snapshot, cx: &mut Context<SettingsView>) -> Div {

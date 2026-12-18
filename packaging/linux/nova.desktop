@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Nova
+Name=Nova-GPUI
 GenericName=AI Coding Shell
 Comment=Desktop front-end for Gentle Shell
 Exec=nova %f

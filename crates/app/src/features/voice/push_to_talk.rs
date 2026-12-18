@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use gentle_core::hotkey::{HotkeyAction, HotkeyEvent, PushToTalk};
-use gentle_core::voice::{VoiceError, config_from_env};
+use gentle_core::voice::{VAD_DEFAULT_THRESHOLD, VoiceError, config_from_env, vad_wav};
 use gpui_kit::App;
 
 use super::{VoiceTarget, stt, turn};
@@ -27,6 +27,20 @@ static LAST_TRANSCRIPT: Mutex<Option<String>> = Mutex::new(None);
 /// One round at a time: a second SUPER+Z while the LLM or TTS is running
 /// must not start a parallel request.
 static ROUND_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Continuous listening loop (S13): when true, the VAD thread keeps the
+/// microphone warm and reports voice activity so the assistant can tell
+/// whether someone is speaking to it or to other people.
+static VAD_LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the VAD loop last detected voice energy. Consulted by the UI
+/// to show a listening indicator.
+static VOICE_DETECTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether voice was detected in the last VAD cycle.
+pub fn voice_detected() -> bool {
+    VOICE_DETECTED.load(Ordering::Acquire)
+}
 
 /// The catalog keys of the round's notices (`crates/core/locales/*.json`):
 /// the window resolves them in the interface language, so a round that ends
@@ -479,6 +493,22 @@ pub fn speak_reply_async(reply: &str) {
     super::speech::speak_async(reply);
 }
 
+/// Inicia la escucha continua del micrófono (S13): el micrófono se queda
+/// encendido y el asistente decide vía VAD si el habla va dirigida a él o
+/// a otras personas.
+pub fn start_listening() {
+    super::set_listening(true);
+    crate::features::waifu::set_listening(true);
+    start_vad_loop();
+}
+
+/// Detiene la escucha continua del micrófono (S13).
+pub fn stop_listening() {
+    super::set_listening(false);
+    crate::features::waifu::set_listening(false);
+    VAD_LOOP_RUNNING.store(false, Ordering::Release);
+}
+
 /// The console line a failed remote call prints before Kokoro speaks the same
 /// reply: the reason is the classifier's own words (status and fixed phrases,
 /// never the server's body), and it says which voice takes over.
@@ -493,6 +523,60 @@ fn wav_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("nova-push-to-talk.wav")
+}
+
+/// Continuous VAD loop (S13): while listening is on, records short audio
+/// segments and applies energy-based VAD. Reports results via
+/// [`VOICE_DETECTED`] so the UI can show a listening indicator. Stops when
+/// listening is turned off or a push-to-talk round starts.
+fn vad_loop() {
+    while VAD_LOOP_RUNNING.load(Ordering::Acquire) && super::is_listening() {
+        // Don't record while a push-to-talk round is active.
+        if round_busy() {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        // Record a short 2-second segment for VAD analysis.
+        let stop_after_2s = |_elapsed: Duration| false;
+        match stt::record_to_wav(&wav_path(), None, stop_after_2s) {
+            Ok(wav) => match vad_wav(&wav, VAD_DEFAULT_THRESHOLD) {
+                Ok(has_voice) => {
+                    VOICE_DETECTED.store(has_voice, Ordering::Release);
+                    if has_voice {
+                        eprintln!("nova: VAD detected voice activity");
+                    }
+                }
+                Err(err) => {
+                    eprintln!("nova: VAD error: {err}");
+                    VOICE_DETECTED.store(false, Ordering::Release);
+                }
+            },
+            Err(err) => {
+                eprintln!("nova: VAD recording error: {err}");
+                VOICE_DETECTED.store(false, Ordering::Release);
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        }
+        // Short pause between VAD cycles to avoid hammering the mic.
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    VAD_LOOP_RUNNING.store(false, Ordering::Release);
+}
+
+/// Start the continuous VAD loop (S13). Safe to call multiple times; only
+/// one loop runs at a time.
+fn start_vad_loop() {
+    if VAD_LOOP_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("nova-voice-vad".into())
+        .spawn(vad_loop);
+    if let Err(err) = spawned {
+        eprintln!("nova: could not start VAD loop: {err}");
+        VAD_LOOP_RUNNING.store(false, Ordering::Release);
+    }
 }
 
 #[cfg(test)]

@@ -778,20 +778,6 @@ impl Workspace {
             .map(|tab| tab.leaves().into_iter().collect())
             .unwrap_or_default();
         let zoomed = self.tab().and_then(|tab| tab.state.zoomed_pane());
-        for (id, pane) in &self.panes {
-            if pane.item.kind == PaneKind::Tower
-                && let Ok(tower) = pane.item.view.clone().downcast::<TowerView>()
-            {
-                let shown = in_tab.contains(id);
-                tower.update(cx, |tower, cx| {
-                    tower.set_shown(
-                        shown,
-                        covered || (shown && zoomed.is_some_and(|target| target != *id)),
-                        cx,
-                    )
-                });
-            }
-        }
         let shown: std::collections::HashSet<PaneId> = if covered {
             Default::default()
         } else {
@@ -1610,7 +1596,7 @@ mod tests {
     use gpui_kit::{App, AppContext as _, Entity, Task, TestAppContext, Window, WindowOptions};
 
     use super::super::view::tests::workspace_window;
-    use super::super::{DevicePanel, Invisible, Music, Notices, Space, Workspace};
+    use super::super::{DevicePanel, Invisible, Notices, Space, Workspace};
     use crate::features::browser::CanvasNotice;
     use crate::features::workspaces::TabLayout;
 
@@ -1693,7 +1679,6 @@ mod tests {
                     tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: Vec::new(),
                     recent_folders: Vec::new(),
-                    music: cx.new(|cx| Music::new(window, cx)),
                     devices: cx.new(DevicePanel::new),
                     focus: cx.focus_handle(),
                     right_sidebar_focus: cx.focus_handle(),

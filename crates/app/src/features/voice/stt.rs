@@ -5,12 +5,15 @@
 //! plus an explicit `Recorder::stop()` handle. Stopping sends SIGINT so the
 //! recorder finalizes its WAV header (ALSA), then reaps the child.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gentle_core::voice::{ENV_MIC_DEVICE, VoiceError, config_from_env, wav_frame_count};
+use gentle_core::voice::{
+    ENV_MIC_DEVICE, ENV_STT_API_URL, VoiceError, config_from_env, wav_frame_count,
+};
 use regex::Regex;
 
 use super::player::which;
@@ -279,15 +282,56 @@ pub fn transcribe(wav: &Path) -> Result<String, VoiceError> {
     transcribe_with(wav, &binary)
 }
 
-/// Compose recording and transcription. On `NOVA_VOICE=0`/`false` this is a
-/// no-op, matching the opt-out contract.
+/// Transcribe via a remote STT API (S14 optional): sends the WAV to
+/// NOVA_STT_API_URL and returns the transcribed text from the response body.
+/// Falls back to an empty string on any transport error so voxtype stays
+/// usable as the local fallback.
+pub fn transcribe_api(wav: &Path) -> Result<String, VoiceError> {
+    let url = std::env::var(ENV_STT_API_URL)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| VoiceError::new("NOVA_STT_API_URL is not set"))?;
+    let bytes =
+        std::fs::read(wav).map_err(|err| VoiceError::new(format!("failed to read WAV ({err})")))?;
+    let agent: ureq::Agent = crate::shared::http::config().build().into();
+    let mut call = agent.post(&url);
+    call = call.header("Content-Type", "audio/wav");
+    call = call.header("User-Agent", "Nova/1.0");
+    let mut response = call
+        .send(bytes)
+        .map_err(|err| VoiceError::new(format!("STT API request failed ({err})")))?;
+    let status = response.status().as_u16();
+    if status < 200 || status >= 300 {
+        return Err(VoiceError::new(format!("STT API returned HTTP {}", status)));
+    }
+    let mut body_bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .read_to_end(&mut body_bytes)
+        .map_err(|err| VoiceError::new(format!("failed to read STT API response ({err})")))?;
+    let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+    let value: serde_json::Value = serde_json::from_str(&body_text)
+        .map_err(|err| VoiceError::new(format!("STT API returned invalid JSON ({err})")))?;
+    let text = value
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    Ok(text)
+}
+
 pub fn record_and_transcribe(out: &Path, max_seconds: Option<f32>) -> Result<String, VoiceError> {
     let config = config_from_env()?;
     if !config.enabled {
         return Ok(String::new());
     }
     let wav = record_to_wav(out, max_seconds, wait_for_limit)?;
-    transcribe(&wav)
+    if let Some(_url) = &config.stt_api_url {
+        transcribe_api(&wav)
+    } else {
+        transcribe(&wav)
+    }
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@ use gentle_core::transcript::{Block, Item, NoticeLevel, ToolStatus, assistant_vi
 
 mod activity;
 mod cards;
+pub mod character_main;
 mod composer;
 mod dialogs;
 mod effort;

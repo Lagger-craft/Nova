@@ -10,4 +10,4 @@ Terminal=false
 Categories=Development;IDE;
 Keywords=terminal;ai;agent;shell;
 StartupNotify=true
-StartupWMClass=dev.gentle-shell.gpui
+StartupWMClass=dev.nova.gpui

@@ -1,6 +1,7 @@
 //! Pure, network-free LLM client core ported from Ana's `config.py` and
-//! `client.py`: strict TOML providers, environment-only key resolution,
-//! request builders for both wire dialects and an incremental SSE parser.
+//! `client.py`: strict TOML providers, key resolution (inline `api_key` or
+//! `api_key_env`, which takes precedence), request builders for both wire
+//! dialects and an incremental SSE parser.
 //!
 //! Transport and tool execution are deliberately absent: T7 owns them.
 
@@ -84,17 +85,91 @@ pub enum ApiStyle {
     Anthropic,
 }
 
-/// One `[providers.<name>]` table. Key names never carry secrets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `[providers.<name>]` table. The key comes from `api_key_env` when set,
+/// otherwise from the inline `api_key` (any characters except quotes and
+/// newlines); `Debug` redacts it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     pub base_url: String,
     pub api_style: ApiStyle,
     pub api_key_env: String,
+    /// Inline secret from `[providers.<name>] api_key`, used only when
+    /// `api_key_env` is empty.
+    pub api_key: Option<String>,
     pub default_model: String,
     /// Extra request headers from `[providers.<name>.headers]`, in name order.
     /// Sent after the dialect's own headers, so a repeated name replaces the
     /// one Nova would send (see [`build_request`]).
     pub headers: BTreeMap<String, String>,
+}
+
+/// Renders a secret field without ever exposing its value.
+struct Redacted<'a>(Option<&'a str>);
+
+impl fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("Some(REDACTED)"),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("base_url", &self.base_url)
+            .field("api_style", &self.api_style)
+            .field("api_key_env", &self.api_key_env)
+            .field("api_key", &Redacted(self.api_key.as_deref()))
+            .field("default_model", &self.default_model)
+            .field("headers", &self.headers)
+            .finish()
+    }
+}
+
+/// Optional `[tts]` section of `~/.config/nova/config.toml` (ElevenLabs TTS).
+/// Values may contain any character except quotes and newlines; unknown
+/// fields are ignored so unrelated sections never break TTS resolution.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct TtsConfig {
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub voice: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl fmt::Debug for TtsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsConfig")
+            .field("api_key", &Redacted(self.api_key.as_deref()))
+            .field("voice", &self.voice)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl TtsConfig {
+    /// Parse the optional `[tts]` section from a config document. Unknown
+    /// fields and other top-level sections are ignored; any error yields
+    /// `None` so the caller keeps its fallback.
+    pub fn parse(input: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct RawTtsFile {
+            #[serde(default)]
+            tts: Option<TtsConfig>,
+        }
+        toml::from_str::<RawTtsFile>(input).ok()?.tts
+    }
+
+    /// Read the `[tts]` section from `path`; a missing or invalid file yields
+    /// `None` rather than an error.
+    pub fn load(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        Self::parse(&text)
+    }
 }
 
 /// Parsed and validated Ana config.
@@ -104,6 +179,8 @@ pub struct Config {
     pub fallback_provider: Option<String>,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub system_prompt: Option<String>,
+    /// Optional `[tts]` section kept by the same document.
+    pub tts: Option<TtsConfig>,
 }
 
 // `deny_unknown_fields` is the Rust counterpart of config.py's explicit
@@ -118,6 +195,8 @@ struct RawConfig {
     providers: BTreeMap<String, RawProvider>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    tts: Option<TtsConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +208,8 @@ struct RawProvider {
     api_style: ApiStyle,
     #[serde(default)]
     api_key_env: String,
+    #[serde(default)]
+    api_key: Option<String>,
     #[serde(default)]
     default_model: String,
     /// `[providers.<name>.headers]`: routing or vendor headers the provider
@@ -200,6 +281,7 @@ impl Config {
                     base_url: provider.base_url,
                     api_style: provider.api_style,
                     api_key_env: provider.api_key_env,
+                    api_key: provider.api_key.filter(|key| !key.trim().is_empty()),
                     default_model: provider.default_model,
                     headers: provider.headers,
                 },
@@ -225,6 +307,7 @@ impl Config {
             fallback_provider: raw.fallback_provider,
             providers,
             system_prompt: raw.system_prompt,
+            tts: raw.tts,
         })
     }
 
@@ -239,7 +322,9 @@ impl Config {
         })
     }
 
-    /// Resolve the API key from the process environment at call time.
+    /// Resolve the API key from the process environment at call time, or the
+    /// provider's inline `api_key` when no variable is named. `api_key_env`
+    /// takes precedence when both are configured.
     pub fn resolve_key(&self, provider: &ProviderConfig) -> Result<Option<String>, LlmError> {
         self.resolve_key_with(provider, |name| std::env::var(name).ok())
     }
@@ -254,22 +339,25 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
-        if provider.api_key_env.is_empty() {
-            return Ok(None);
+        if !provider.api_key_env.is_empty() {
+            let value = lookup(&provider.api_key_env).filter(|value| !value.is_empty());
+            return value.map(Some).ok_or_else(|| {
+                let name = self
+                    .providers
+                    .iter()
+                    .find(|(_, configured)| *configured == provider)
+                    .map(|(name, _)| name.as_str())
+                    .unwrap_or("unknown");
+                LlmError::new(format!(
+                    "provider '{}': environment variable {} is not set. Export it, then try again.",
+                    name, provider.api_key_env
+                ))
+            });
         }
-        let value = lookup(&provider.api_key_env).filter(|value| !value.is_empty());
-        value.map(Some).ok_or_else(|| {
-            let name = self
-                .providers
-                .iter()
-                .find(|(_, configured)| *configured == provider)
-                .map(|(name, _)| name.as_str())
-                .unwrap_or("unknown");
-            LlmError::new(format!(
-                "provider '{}': environment variable {} is not set. Export it, then try again.",
-                name, provider.api_key_env
-            ))
-        })
+        Ok(provider
+            .api_key
+            .clone()
+            .filter(|key| !key.trim().is_empty()))
     }
 }
 
@@ -1078,12 +1166,115 @@ default_model = "mimo"
         );
     }
 
+    const INLINE: &str = r#"
+default_provider = "inline"
+
+[providers.inline]
+base_url = "https://api.example.test/v1"
+api_style = "chat"
+api_key = "sk-inline-secret-123"
+default_model = "m"
+"#;
+
+    #[test]
+    fn inline_api_key_is_parsed_and_resolved_without_environment() {
+        let cfg = Config::parse(INLINE).expect("valid config with inline key");
+        let p = cfg.provider(None).unwrap();
+        assert_eq!(p.api_key.as_deref(), Some("sk-inline-secret-123"));
+        assert_eq!(
+            cfg.resolve_key_with(p, |_| panic!("inline key must not consult the environment")),
+            Ok(Some("sk-inline-secret-123".into()))
+        );
+    }
+
+    #[test]
+    fn api_key_env_takes_precedence_over_an_inline_key() {
+        let input = INLINE.replace(
+            "api_key = \"sk-inline-secret-123\"",
+            "api_key = \"sk-inline-secret-123\"\napi_key_env = \"CLOUD_SECRET_KEY\"",
+        );
+        let cfg = Config::parse(&input).expect("valid config with both key sources");
+        let p = cfg.provider(None).unwrap();
+        assert_eq!(
+            cfg.resolve_key_with(p, |name| {
+                assert_eq!(name, "CLOUD_SECRET_KEY");
+                Some("sk-from-env".into())
+            }),
+            Ok(Some("sk-from-env".into()))
+        );
+        // Precedence means the environment variable is authoritative: when it
+        // is missing the resolution fails instead of silently using the file.
+        let err = cfg.resolve_key_with(p, |_| None).unwrap_err().to_string();
+        assert!(err.contains("CLOUD_SECRET_KEY is not set"), "{err}");
+        assert!(!err.contains("sk-inline-secret-123"), "{err}");
+    }
+
+    #[test]
+    fn blank_inline_api_key_means_no_key() {
+        let input = INLINE.replace("sk-inline-secret-123", "");
+        let cfg = Config::parse(&input).expect("valid config with blank key");
+        let p = cfg.provider(None).unwrap();
+        assert_eq!(p.api_key, None);
+        assert_eq!(cfg.resolve_key_with(p, |_| None), Ok(None));
+    }
+
+    #[test]
+    fn inline_key_never_reaches_debug_output() {
+        const SECRET: &str = "sk-inline-secret-123";
+        let cfg = Config::parse(INLINE).expect("valid config with inline key");
+        let provider = format!("{:?}", cfg.provider(None).unwrap());
+        let config = format!("{cfg:?}");
+        for rendered in [&provider, &config] {
+            assert!(!rendered.contains(SECRET), "{rendered}");
+            assert!(rendered.contains("Some(REDACTED)"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn tts_section_is_parsed_with_unknown_fields_ignored() {
+        let input = format!(
+            "{TEXT}\n[tts]\napi_key = \"elv-secret\"\nvoice = \"voice-1\"\nmodel = \"model-1\"\nsurprise = 1\n"
+        );
+        let cfg = Config::parse(&input).expect("config with [tts]");
+        let tts = cfg.tts.expect("[tts] section");
+        assert_eq!(tts.api_key.as_deref(), Some("elv-secret"));
+        assert_eq!(tts.voice.as_deref(), Some("voice-1"));
+        assert_eq!(tts.model.as_deref(), Some("model-1"));
+        assert_eq!(parsed().tts, None);
+
+        let rendered = format!("{tts:?}");
+        assert!(!rendered.contains("elv-secret"), "{rendered}");
+        assert!(rendered.contains("Some(REDACTED)"), "{rendered}");
+    }
+
+    #[test]
+    fn tts_config_reads_a_file_and_is_lenient_when_it_cannot() {
+        let dir = TestDir::new("tts");
+        let path = dir.write(
+            "config.toml",
+            "[tts]\napi_key = \"elv-key\"\nvoice = \"v\"\n\nsurprise = 1\n",
+        );
+        let tts = TtsConfig::load(&path).expect("tts section");
+        assert_eq!(tts.api_key.as_deref(), Some("elv-key"));
+        assert_eq!(tts.voice.as_deref(), Some("v"));
+        assert_eq!(tts.model, None);
+
+        assert_eq!(TtsConfig::load(&dir.0.join("absent.toml")), None);
+        let invalid = dir.write("invalid.toml", "not toml = [");
+        assert_eq!(TtsConfig::load(&invalid), None);
+        let no_section = dir.write("providers.toml", TEXT);
+        assert_eq!(TtsConfig::load(&no_section), None);
+        let wrong_type = dir.write("wrong.toml", "[tts]\napi_key = 4\n");
+        assert_eq!(TtsConfig::load(&wrong_type), None);
+    }
+
     #[test]
     fn resolve_key_reads_the_process_environment() {
         let p = ProviderConfig {
             base_url: "http://localhost".into(),
             api_style: ApiStyle::Chat,
             api_key_env: "NOVA_T3_TEST_ABSENT_API_KEY_9F42".into(),
+            api_key: None,
             default_model: "m".into(),
             headers: BTreeMap::new(),
         };
@@ -1096,6 +1287,7 @@ default_model = "mimo"
             base_url: base_url.into(),
             api_style: style,
             api_key_env: String::new(),
+            api_key: None,
             default_model: "m".into(),
             headers: headers
                 .iter()

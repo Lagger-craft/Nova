@@ -193,7 +193,9 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
     if cancelled() {
         return;
     }
-    if let Some(config) = elevenlabs::config_from_env() {
+    if let Some(config) = elevenlabs::config_from_env()
+        .or_else(gentle_core::voice::elevenlabs::config_from_config_file)
+    {
         match elevenlabs::synthesize_cancellable(&config, text, cancelled) {
             Ok(samples) => {
                 if cancelled() {

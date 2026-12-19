@@ -1382,6 +1382,7 @@ mod tests {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_style: style,
             api_key_env: String::new(),
+            api_key: None,
             default_model: "test-model".into(),
             headers: Default::default(),
         }

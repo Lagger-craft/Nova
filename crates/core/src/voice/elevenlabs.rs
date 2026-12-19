@@ -2,20 +2,24 @@
 //! request ElevenLabs answers, and the classifier that turns its reply into
 //! samples — all deterministic, so the app crate keeps only the HTTP call.
 //!
-//! Reply speech prefers ElevenLabs when [`ENV_API_KEY`] is set and falls back
-//! to Kokoro otherwise (or when the call fails); both voices are handed the
-//! same sanitized text and both drive the waifu's mouth from the samples they
-//! produce.
+//! Reply speech prefers ElevenLabs when a key is configured — in the
+//! environment or the `[tts]` section of `~/.config/nova/config.toml` — and
+//! falls back to Kokoro otherwise (or when the call fails); both voices are
+//! handed the same sanitized text and both drive the waifu's mouth from the
+//! samples they produce.
 
 use std::fmt;
+use std::path::Path;
 
 use serde_json::json;
 
 use super::sanitize_for_speech;
+use crate::llm::{TtsConfig, default_config_path};
 
-/// The user's ElevenLabs key, read from the app's environment (the wrapper
-/// that sources `~/.config/nova/api.env` puts it there). Unset or blank means
-/// "not configured": reply speech stays on Kokoro.
+/// The user's ElevenLabs key in the environment (preferred over `[tts]`
+/// `api_key` in `~/.config/nova/config.toml`). Unset or blank means "not
+/// configured" in the environment: the config file is consulted next, and
+/// without a key anywhere reply speech stays on Kokoro.
 pub const ENV_API_KEY: &str = "ELEVENLABS_API_KEY";
 /// Voice id. It is configuration on purpose: the key ships with the Text to
 /// Speech permission only, so `GET /v1/voices` answers 401 and a voice is
@@ -37,7 +41,7 @@ pub const SAMPLE_RATE: u32 = 22_050;
 /// (or ffmpeg) runs at playback time.
 pub const OUTPUT_FORMAT: &str = "pcm_22050";
 
-/// ElevenLabs settings resolved from the environment.
+/// ElevenLabs settings resolved from the environment and/or config file.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     api_key: String,
@@ -72,13 +76,27 @@ impl fmt::Debug for Config {
 }
 
 /// `Some` only when a non-blank key is configured; `getenv` is injected so the
-/// matrix is testable without touching the process environment.
+/// matrix is testable without touching the process environment. This keeps
+/// the environment-only behavior for callers that have no config file.
 pub fn resolve_config(getenv: impl Fn(&str) -> Option<String>) -> Option<Config> {
+    resolve_config_with(getenv, None)
+}
+
+/// Resolve the environment first (each field wins when non-blank), then the
+/// optional `[tts]` section from `config.toml`, then defaults.
+pub fn resolve_config_with(
+    getenv: impl Fn(&str) -> Option<String>,
+    tts: Option<&TtsConfig>,
+) -> Option<Config> {
+    let from_file = |value: Option<&String>| super::non_empty(value.cloned());
     Some(Config {
-        api_key: super::non_empty(getenv(ENV_API_KEY))?,
+        api_key: super::non_empty(getenv(ENV_API_KEY))
+            .or_else(|| from_file(tts.and_then(|tts| tts.api_key.as_ref())))?,
         voice_id: super::non_empty(getenv(ENV_VOICE_ID))
+            .or_else(|| from_file(tts.and_then(|tts| tts.voice.as_ref())))
             .unwrap_or_else(|| DEFAULT_VOICE_ID.to_owned()),
         model_id: super::non_empty(getenv(ENV_MODEL_ID))
+            .or_else(|| from_file(tts.and_then(|tts| tts.model.as_ref())))
             .unwrap_or_else(|| DEFAULT_MODEL_ID.to_owned()),
     })
 }
@@ -86,6 +104,24 @@ pub fn resolve_config(getenv: impl Fn(&str) -> Option<String>) -> Option<Config>
 /// [`resolve_config`] over the real environment.
 pub fn config_from_env() -> Option<Config> {
     resolve_config(|key| std::env::var(key).ok())
+}
+
+/// Resolve from an explicit config file path, environment first and `[tts]`
+/// second. Every read/parse failure yields `None`, never an error.
+pub fn resolve_config_from_file(
+    path: &Path,
+    getenv: impl Fn(&str) -> Option<String>,
+) -> Option<Config> {
+    let tts = TtsConfig::load(path);
+    resolve_config_with(getenv, tts.as_ref())
+}
+
+/// [`resolve_config_from_file`] over the real environment and
+/// `~/.config/nova/config.toml` (honoring `XDG_CONFIG_HOME`). Missing or
+/// invalid files contribute nothing, so Kokoro remains the fallback when no
+/// key is configured anywhere.
+pub fn config_from_config_file() -> Option<Config> {
+    resolve_config_from_file(&default_config_path(), |key| std::env::var(key).ok())
 }
 
 /// One request to ElevenLabs, ready to be sent as it is.
@@ -260,6 +296,120 @@ mod tests {
         assert_eq!(config.api_key(), "k-123");
         assert_eq!(config.voice_id(), DEFAULT_VOICE_ID);
         assert_eq!(config.model_id(), DEFAULT_MODEL_ID);
+    }
+
+    #[test]
+    fn the_tts_section_supplies_key_voice_and_model_when_the_environment_is_empty() {
+        let tts = TtsConfig {
+            api_key: Some("file-key".into()),
+            voice: Some("file-voice".into()),
+            model: Some("file-model".into()),
+        };
+        let config = resolve_config_with(env_from(&[]), Some(&tts)).expect("file config");
+        assert_eq!(config.api_key(), "file-key");
+        assert_eq!(config.voice_id(), "file-voice");
+        assert_eq!(config.model_id(), "file-model");
+    }
+
+    #[test]
+    fn defaults_fill_fields_missing_from_the_tts_section() {
+        let tts = TtsConfig {
+            api_key: Some("  file-key  ".into()),
+            voice: None,
+            model: Some("  ".into()),
+        };
+        let config = resolve_config_with(env_from(&[]), Some(&tts)).expect("file config");
+        assert_eq!(config.api_key(), "file-key");
+        assert_eq!(config.voice_id(), DEFAULT_VOICE_ID);
+        assert_eq!(config.model_id(), DEFAULT_MODEL_ID);
+    }
+
+    #[test]
+    fn environment_wins_over_the_tts_section_per_field() {
+        let tts = TtsConfig {
+            api_key: Some("file-key".into()),
+            voice: Some("file-voice".into()),
+            model: Some("file-model".into()),
+        };
+        let config = resolve_config_with(
+            env_from(&[(ENV_API_KEY, "env-key"), (ENV_VOICE_ID, "env-voice")]),
+            Some(&tts),
+        )
+        .expect("configured");
+        assert_eq!(config.api_key(), "env-key");
+        assert_eq!(config.voice_id(), "env-voice");
+        assert_eq!(config.model_id(), "file-model");
+
+        let blank = resolve_config_with(
+            env_from(&[(ENV_API_KEY, "  "), (ENV_VOICE_ID, "")]),
+            Some(&tts),
+        )
+        .expect("configured");
+        assert_eq!(blank.api_key(), "file-key");
+        assert_eq!(blank.voice_id(), "file-voice");
+    }
+
+    #[test]
+    fn no_key_in_either_source_yields_none_for_the_kokoro_fallback() {
+        let tts = TtsConfig {
+            api_key: None,
+            voice: Some("file-voice".into()),
+            model: None,
+        };
+        assert!(resolve_config_with(env_from(&[]), Some(&tts)).is_none());
+        assert!(resolve_config_with(env_from(&[(ENV_API_KEY, "  ")]), Some(&tts)).is_none());
+        assert!(resolve_config_with(env_from(&[]), None).is_none());
+    }
+
+    #[test]
+    fn config_file_resolution_reads_tts_and_never_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-elevenlabs-config-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "default_provider = \"x\"\n\n[tts]\napi_key = \"  file-key  \"\nvoice = \"file-voice\"\nunknown = 1\n",
+        )
+        .unwrap();
+        let config = resolve_config_from_file(&path, env_from(&[])).expect("file config");
+        assert_eq!(config.api_key(), "file-key");
+        assert_eq!(config.voice_id(), "file-voice");
+        assert_eq!(config.model_id(), DEFAULT_MODEL_ID);
+        let from_env = resolve_config_from_file(&path, env_from(&[(ENV_API_KEY, "env-key")]))
+            .expect("configured");
+        assert_eq!(from_env.api_key(), "env-key");
+        assert!(resolve_config_from_file(&dir.join("absent.toml"), env_from(&[])).is_none());
+        let invalid = dir.join("invalid.toml");
+        std::fs::write(&invalid, "not toml = [").unwrap();
+        assert!(resolve_config_from_file(&invalid, env_from(&[])).is_none());
+        let no_tts = dir.join("providers.toml");
+        std::fs::write(
+            &no_tts,
+            "default_provider = \"x\"\n[providers.x]\nbase_url = \"http://localhost\"\n",
+        )
+        .unwrap();
+        assert!(resolve_config_from_file(&no_tts, env_from(&[])).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_sourced_key_never_reaches_debug_output() {
+        let tts = TtsConfig {
+            api_key: Some("elv-file-secret".into()),
+            voice: None,
+            model: None,
+        };
+        let config = resolve_config_with(env_from(&[]), Some(&tts)).expect("file config");
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("elv-file-secret"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
     }
 
     #[test]

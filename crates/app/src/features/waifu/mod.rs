@@ -941,11 +941,24 @@ impl CharacterView {
 
 impl Render for CharacterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = cx.global::<Overlay>().state;
+        let Some(overlay) = cx.try_global::<Overlay>() else {
+            // La ventana puede pintarse antes de que la app inicialice el
+            // overlay (por ejemplo en tests del workspace): un marcador
+            // neutro evita asumir que el global existe.
+            let color: Hsla = rgb(0x6c71c4).into();
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .child(div().size_full().rounded(px(18.)).bg(color))
+                .into_any_element();
+        };
+        let state = overlay.state;
         let now_ms = (ui::live_clock() * 1_000.) as u64;
         let eyes_closed = self.blink.tick(now_ms);
         let mouth = if state == WaifuState::Speaking {
-            let overlay = cx.global::<Overlay>();
             match (&overlay.envelope, overlay.speech_started_at) {
                 (Some(envelope), Some(started)) => {
                     mouth_open_from_envelope(envelope, started.elapsed().as_millis() as u64)
@@ -1008,6 +1021,7 @@ impl Render for CharacterView {
                     .opacity(opacity)
                     .child(art),
             )
+            .into_any_element()
     }
 }
 

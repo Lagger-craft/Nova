@@ -96,12 +96,29 @@ pub fn ensure_default_art(paths: &WaifuPaths) -> Result<Option<PathBuf>, String>
         copy_and_record(paths, &source).map_err(|error| error.to_string())?;
         return Ok(Some(source));
     }
-    if let Some(url) = configured_download_url()
-        && let Ok(source) = install_from_url(paths, &url)
-    {
-        return Ok(Some(source));
+    if let Some(url) = configured_download_url() {
+        // Never on the startup path: a slow or unreachable host must not
+        // block the window. The install either lands this run (the view
+        // reloads via the art generation) or the next launch.
+        spawn_url_install(paths.clone(), url);
     }
     Ok(None)
+}
+
+/// Install the art from the configured URL off the startup path, so the app
+/// never waits for a download. A failure prints one diagnostic and is
+/// retried on the next launch.
+fn spawn_url_install(paths: WaifuPaths, url: String) {
+    let spawned = std::thread::Builder::new()
+        .name("nova-waifu-download".into())
+        .spawn(move || {
+            if let Err(error) = install_from_url(&paths, &url) {
+                eprintln!("nova: waifu art download failed: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("nova: could not start the waifu art download: {error}");
+    }
 }
 
 /// Startup hook: install the default art best-effort and never fail the app.
@@ -370,6 +387,10 @@ mod tests {
         install_from_studio, status,
     };
 
+    /// Successful installs bump the process-wide art generation, so the
+    /// tests that observe it stay unchanged run serialized.
+    static GENERATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -540,6 +561,7 @@ mod tests {
 
     #[test]
     fn choosing_the_installed_folder_is_refused_without_touching_the_art() {
+        let _serial = GENERATION_LOCK.lock().unwrap();
         let tmp = TempDir::new("same");
         let home = tmp.path().join("home");
         let data = tmp.path().join("data");
@@ -572,6 +594,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_partial_copy_failure_leaves_the_previous_installation_and_generation_untouched() {
+        let _serial = GENERATION_LOCK.lock().unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = TempDir::new("partial");
         let home = tmp.path().join("home");
@@ -603,6 +626,7 @@ mod tests {
 
     #[test]
     fn a_state_write_failure_restores_the_previous_installation_and_generation() {
+        let _serial = GENERATION_LOCK.lock().unwrap();
         let tmp = TempDir::new("state-fail");
         let home = tmp.path().join("home");
         let data = tmp.path().join("data");

@@ -29,6 +29,9 @@ S15 — Referencia visual (Image #1): personaje en el centro de la app, chat a l
 S16 — Referencia visual (Image #2): barra de botones tipo isla en la parte inferior con micrófono, subir imagen, mensaje/chat, ajustes y compartir pantalla.
 S17 — Botón para compartir el monitor que el asistente pueda "ver", integrado en la isla de botones.
 S18 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-shell y no la app con interfaz propia" → al abrir la app debe verse la interfaz propia de Nova: `CharacterMainView` (personaje, chat del agente activo a la derecha, ajustes arriba a la derecha, isla inferior) en vez del chrome y los paneles del fork, y la ventana con identidad propia (`app_id` y `StartupWMClass` `dev.nova.gpui`) para no mezclarse con Gentle Shell en el dock.
+S19 — "Hay que ir viendo el personaje 3d ya que ya que esta el mcp de longa2d-live" → el personaje Live2D real (vía el MCP langcore-live2d) se ve dentro de la app nativa, no solo frames 2D.
+S20 — "Tambien hay que revisar que podemos usar para hablar con el asistente" → el usuario puede hablar con el asistente: micrófono con VAD/STT de entrada y TTS de salida.
+S21 — "Hay que hacer alguna branch o carpeta en donde permita la descarga de la misma waifu y que quede instalado para que funcione al abrir el programa y ya el usuario si quiere la cambia mas adelante" → descarga automática de una waifu por defecto que queda instalada en la carpeta de datos de la app, funciona al abrir el programa, y el usuario puede cambiarla después desde ajustes.
 
 ## Tasks
 
@@ -44,8 +47,11 @@ S18 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-s
 | T8 | S14 | worker | — STT vía API (opcional, sin carga local) + voxtype local (opcional, mantener) |
 | T9 | S15 (fondo) | worker | — Fondo cambiante en tiempo real que se guarde (persistencia) |
 | T10 | S1-S18 | inline | — Verificación final: build limpio, clippy, tests, locales |
-| T11 | S9,S18 | worker | — Abrir la app muestra la interfaz propia: `CharacterMainView` como vista principal con el chat del agente activo y `app_id`/`StartupWMClass` propios (`dev.nova.gpui`) |
-| T12 | S1-S18 | worker | — Dejar limpio el gate de compilación: los 10 errores de `cargo clippy --workspace --all-targets --locked -- -D warnings` del WIP (código muerto de música/setup, `manual_range_contains` en `voice/stt.rs:304`, `redundant closure` en `workspace/view.rs:1055`) |
+| T11 | S9,S18 | worker | 8fa728f2 — Abrir la app muestra la interfaz propia: `CharacterMainView` como vista principal con el chat del agente activo y `app_id`/`StartupWMClass` propios (`dev.nova.gpui`) |
+| T12 | S1-S18 | worker | 7247024b + 8fa728f2 — Dejar limpio el gate de compilación: los 10 errores de `cargo clippy --workspace --all-targets --locked -- -D warnings` del WIP (código muerto de música/setup, `manual_range_contains` en `voice/stt.rs:304`, `redundant closure` en `workspace/view.rs:1055`) |
+| T13 | S21 | worker | 804f5ba8 — Descarga e instalación por defecto de la waifu: pipeline que descarga el modelo a la carpeta de datos de la app, persiste la elección, carga al arrancar con placeholder si no hay modelo, y permite cambiarla en ajustes. |
+| T14 | S19 | worker | — Integración del personaje Live2D (MCP langcore-live2d) dentro de la vista nativa. |
+| T15 | S20 | worker | — Bucle de voz completo: micrófono con VAD → STT (API o local) → respuesta del agente → TTS. |
 
 ## Log
 
@@ -53,3 +59,4 @@ L1 — "Puedes ayudarme hacer un plan para rehacer la app nativa para el proyect
 L3 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-shell y no la app con interfaz propia" · "Si porfa sigue con el plan"
 L5 — "Da error al compialrla por mi cuenta"
 L4 — Actualización del plan con referencias visuales (Image #1 y Image #2): personaje centrado en la app, chat a la derecha, botón de ajustes arriba a la derecha, fondo cambiante en tiempo real que se guarde, barra de botones tipo isla inferior (micrófono, subir imagen, mensaje, ajustes, compartir pantalla) y botón de compartir monitor para que el asistente pueda ver. Se agregan specs S15-S17 y tareas T3, T5, T9 actualizadas.
+L6 — "Hay que ir viendo el personaje 3d ya que ya que esta el mcp de longa2d-live. Tambien hay que revisar que podemos usar para hablar con el asistente. Hay que hacer alguna branch o carpeta en donde permita la descarga de la misma waifu y que quede instalado para que funcione al abrir el programa y ya el usuario si quiere la cambia mas adelante."

@@ -321,3 +321,4 @@ Before completing a stage, run formatting, tests, Clippy and a smoke test of the
 - [ADR-0002: Incremental pure core](adr/0002-incremental-pure-core.md)
 - [ADR-0003: Behavior-preserving refactors](adr/0003-behavior-preserving-refactors.md)
 - [ADR-0004: Draw Mermaid diagrams with merman's CLI, downloaded on demand](adr/0004-native-mermaid-rendering.md)
+- [ADR-0005: Bundled runtime, then a staged native engine](adr/0005-bundled-runtime-staged-native-engine.md)

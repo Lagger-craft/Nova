@@ -79,7 +79,7 @@ impl SessionView {
         let alone = self.pasted.is_empty() && self.attachments.is_empty() && self.files.is_empty();
         if alone
             && let Some((name, _)) = builtins::split_command(&typed)
-            && matches!(name, "bug" | "gentle:music")
+            && matches!(name, "bug")
         {
             self.open_screen_command(typed.trim_start_matches('/'), window, cx);
             return;

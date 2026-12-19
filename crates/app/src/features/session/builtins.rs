@@ -30,7 +30,6 @@ pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("gentle:mode", "session.builtins.gentle_mode"),
     ("gentle:yolo", "session.builtins.gentle_yolo"),
     ("gentle:review-mode", "session.builtins.gentle_review_mode"),
-    ("gentle:music", "session.builtins.gentle_music"),
     ("compact", "session.builtins.compact"),
     ("name", "session.builtins.name"),
     ("copy", "session.builtins.copy"),

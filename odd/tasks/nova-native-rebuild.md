@@ -49,8 +49,8 @@ S21 — "Hay que hacer alguna branch o carpeta en donde permita la descarga de l
 | T10 | S1-S18 | inline | — Verificación final: build limpio, clippy, tests, locales |
 | T11 | S9,S18 | worker | 8fa728f2 — Abrir la app muestra la interfaz propia: `CharacterMainView` como vista principal con el chat del agente activo y `app_id`/`StartupWMClass` propios (`dev.nova.gpui`) |
 | T12 | S1-S18 | worker | 7247024b + 8fa728f2 — Dejar limpio el gate de compilación: los 10 errores de `cargo clippy --workspace --all-targets --locked -- -D warnings` del WIP (código muerto de música/setup, `manual_range_contains` en `voice/stt.rs:304`, `redundant closure` en `workspace/view.rs:1055`) |
-| T13 | S21 | worker | 804f5ba8 — Descarga e instalación por defecto de la waifu: pipeline que descarga el modelo a la carpeta de datos de la app, persiste la elección, carga al arrancar con placeholder si no hay modelo, y permite cambiarla en ajustes. |
-| T14 | S19 | worker | — Integración del personaje Live2D (MCP langcore-live2d) dentro de la vista nativa. |
+| T13 | S21 | worker | 804f5ba8 + 56bc58f0 — Descarga e instalación por defecto de la waifu: pipeline que descarga el modelo a la carpeta de datos de la app, persiste la elección, carga al arrancar con placeholder si no hay modelo, y permite cambiarla en ajustes. |
+| T14 | S19 | worker | 7fdbcad4 — Integración del personaje Live2D (MCP langcore-live2d) dentro de la vista nativa. |
 | T15 | S20 | worker | — Bucle de voz completo: micrófono con VAD → STT (API o local) → respuesta del agente → TTS. |
 
 ## Log
@@ -60,3 +60,4 @@ L3 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-sh
 L5 — "Da error al compialrla por mi cuenta"
 L4 — Actualización del plan con referencias visuales (Image #1 y Image #2): personaje centrado en la app, chat a la derecha, botón de ajustes arriba a la derecha, fondo cambiante en tiempo real que se guarde, barra de botones tipo isla inferior (micrófono, subir imagen, mensaje, ajustes, compartir pantalla) y botón de compartir monitor para que el asistente pueda ver. Se agregan specs S15-S17 y tareas T3, T5, T9 actualizadas.
 L6 — "Hay que ir viendo el personaje 3d ya que ya que esta el mcp de longa2d-live. Tambien hay que revisar que podemos usar para hablar con el asistente. Hay que hacer alguna branch o carpeta en donde permita la descarga de la misma waifu y que quede instalado para que funcione al abrir el programa y ya el usuario si quiere la cambia mas adelante."
+L7 — Correcciones de la review nativa de T13 aplicadas y verificadas (fmt, clippy -D warnings, workspace tests, check-locales en verde) en 56bc58f0: guarda contra auto-copia, instalación atómica por staging + backup y URL de descarga HTTPS configurable. Fila de T14 documentada con su commit 7fdbcad4.

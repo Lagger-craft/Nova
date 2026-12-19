@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gentle_core::display_server::DisplayServer;
+use gentle_core::live2d::CharacterSource;
 use gentle_core::waifu::{
     BlinkScheduler, DEFAULT_MOUTH_INTERVAL_MS, Frame, SpeechEnvelope, WaifuEvent, WaifuState,
     frame as pick_frame, mouth_open, mouth_open_from_envelope,
@@ -35,6 +36,7 @@ use gpui_kit::*;
 use crate::shared::{themes, ui};
 
 pub mod install;
+mod native;
 mod setting;
 
 use setting::{SETTINGS_KEY, encode_shown, parse_shown};
@@ -109,6 +111,23 @@ fn ensure_global(cx: &mut App) {
             placement_watch: false,
         });
     }
+}
+
+/// Whether the studio's live Live2D canvas draws inside the app window
+/// (S19/T14): the saved toggle, else on when the studio is installed.
+pub fn native_character_enabled(studio_installed: bool) -> bool {
+    native::enabled(studio_installed)
+}
+
+/// Saves the native-character toggle in the app's own settings file.
+pub fn set_native_character_enabled(enabled: bool) -> std::io::Result<()> {
+    native::set_enabled(enabled)
+}
+
+/// A screen, dialog or card covers the window: the embedded studio canvas is
+/// a native web view above GPUI, so it hides while covered.
+pub(crate) fn set_native_covered(covered: bool, cx: &mut App) {
+    native::set_covered(covered, cx);
 }
 
 /// Whether the user chose to show the overlay; on until settings say otherwise.
@@ -203,6 +222,7 @@ fn apply(event: WaifuEvent, cx: &mut App) {
 pub fn init(cx: &mut App) {
     install::ensure_default_art_best_effort();
     ensure_bridge(cx);
+    native::start(cx);
     let show = persisted_shown();
     cx.set_global(WaifuShown(show));
     if show {
@@ -949,6 +969,21 @@ impl CharacterView {
 
 impl Render for CharacterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // S19/T14: the studio's real Live2D canvas embedded in the window while
+        // it answers; the 2D frames below stay as the fallback.
+        if let Some(character) = cx.try_global::<native::NativeCharacter>()
+            && matches!(character.source, CharacterSource::Studio(_))
+            && let Some(surface) = &character.surface
+            && surface.read(cx).failure().is_none()
+        {
+            return div()
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .rounded(px(18.))
+                .child(surface.clone())
+                .into_any_element();
+        }
         self.frames.refresh_if_needed();
         let Some(overlay) = cx.try_global::<Overlay>() else {
             // La ventana puede pintarse antes de que la app inicialice el

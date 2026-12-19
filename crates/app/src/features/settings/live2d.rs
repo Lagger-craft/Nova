@@ -33,6 +33,9 @@ pub(super) struct Live2d {
     mirror: bool,
     /// Whether Nova opens the avatar window when it starts (on by default).
     open_window: bool,
+    /// Whether the studio's live canvas draws inside the app window (on by
+    /// default when the studio is installed).
+    native_character: bool,
     task: Option<Task<()>>,
 }
 
@@ -45,12 +48,22 @@ impl SettingsView {
     pub(super) fn refresh_live2d(&mut self, cx: &mut Context<Self>) {
         self.live2d.mirror = live2d::mirror_enabled();
         self.live2d.open_window = live2d::open_window_on_start();
+        let studio_ready = self
+            .live2d
+            .status
+            .as_ref()
+            .is_some_and(|status| status.studio_ready);
+        self.live2d.native_character =
+            crate::features::waifu::native_character_enabled(studio_ready);
         self.live2d.task = Some(cx.spawn(async move |this, cx| {
             let status = cx
                 .background_executor()
                 .spawn(async { live2d::status() })
                 .await;
+            let native_character =
+                crate::features::waifu::native_character_enabled(status.studio_ready);
             let _ = this.update(cx, |this, cx| {
+                this.live2d.native_character = native_character;
                 this.live2d.status = Some(status);
                 cx.notify();
             });
@@ -99,8 +112,11 @@ impl SettingsView {
                 .background_executor()
                 .spawn(async { live2d::status() })
                 .await;
+            let native_character =
+                crate::features::waifu::native_character_enabled(status.studio_ready);
             let _ = this.update(cx, |this, cx| {
                 this.live2d.job = None;
+                this.live2d.native_character = native_character;
                 this.live2d.status = Some(status);
                 this.live2d.note = Some(match result {
                     Ok(()) => (
@@ -150,6 +166,33 @@ impl SettingsView {
                 let message = format!(
                     "{} {error}",
                     language::text(cx, "settings.integrations.live2d.open_window_save_failed")
+                );
+                self.live2d.note = Some((message, false));
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_live2d_native_character(&mut self, on: bool, cx: &mut Context<Self>) {
+        match crate::features::waifu::set_native_character_enabled(on) {
+            Ok(()) => {
+                self.live2d.native_character = on;
+                self.live2d.note = None;
+            }
+            Err(error) => {
+                let studio_ready = self
+                    .live2d
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| status.studio_ready);
+                self.live2d.native_character =
+                    crate::features::waifu::native_character_enabled(studio_ready);
+                let message = format!(
+                    "{} {error}",
+                    language::text(
+                        cx,
+                        "settings.integrations.live2d.native_character_save_failed"
+                    )
                 );
                 self.live2d.note = Some((message, false));
             }
@@ -324,6 +367,17 @@ impl SettingsView {
                     "live2d-open-window",
                     self.live2d.open_window,
                     cx.listener(|this, on: &bool, _, cx| this.set_live2d_open_window(*on, cx)),
+                ),
+            ))
+            .child(setting(
+                language::text(cx, "settings.integrations.live2d.native_character"),
+                Some(
+                    language::text(cx, "settings.integrations.live2d.native_character_hint").into(),
+                ),
+                switch(
+                    "live2d-native-character",
+                    self.live2d.native_character,
+                    cx.listener(|this, on: &bool, _, cx| this.set_live2d_native_character(*on, cx)),
                 ),
             ))
             .child(

@@ -28,6 +28,9 @@ pub const MIRROR_SETTINGS_KEY: &str = "live2dMirrorSessionState";
 /// The app settings key that opens the avatar window when Nova starts (on when
 /// absent, unreadable or anything but a literal `false`).
 pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
+/// The app settings key that embeds the studio's live canvas inside the app
+/// window (absent: on when the studio is installed, off otherwise).
+pub const NATIVE_CHARACTER_SETTINGS_KEY: &str = "live2dNativeCharacter";
 /// The character the avatar window opens with.
 pub const CHARACTER_ID: &str = "shuangxian";
 /// The pet view's background preset.
@@ -472,6 +475,63 @@ pub fn parse_open_window_on_start(settings_json: &str) -> bool {
 /// The settings value written under [`OPEN_WINDOW_SETTINGS_KEY`].
 pub fn encode_open_window_on_start(enabled: bool) -> Value {
     Value::Bool(enabled)
+}
+
+// ── In-window Live2D character (S19/T14) ─────────────────────────────────────
+
+/// Whether the persisted app settings JSON shows the studio's live canvas in
+/// the app window: a literal bool under [`NATIVE_CHARACTER_SETTINGS_KEY`]
+/// wins; absent, invalid or any other value defaults to on when the studio is
+/// installed (`studio_installed`) and off otherwise.
+pub fn parse_native_character_enabled(settings_json: &str, studio_installed: bool) -> bool {
+    serde_json::from_str::<Value>(settings_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get(NATIVE_CHARACTER_SETTINGS_KEY)
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(studio_installed)
+}
+
+/// The settings value written under [`NATIVE_CHARACTER_SETTINGS_KEY`].
+pub fn encode_native_character_enabled(enabled: bool) -> Value {
+    Value::Bool(enabled)
+}
+
+/// What the in-window character renders: the studio's character-only Live2D
+/// canvas embedded at this URL, or the 2D frames fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CharacterSource {
+    Studio(String),
+    Frames,
+}
+
+/// The studio's character-only view URL for the persisted dev server state
+/// text: the state's port when it parses, else the pinned default port.
+pub fn studio_character_url(state_text: Option<&str>) -> String {
+    let port = state_text
+        .and_then(parse_dev_server_state)
+        .map(|state| state.port)
+        .unwrap_or(DEFAULT_PORT);
+    pet_url_on_port(port, CHARACTER_ID)
+}
+
+/// Chooses what the character shows: the studio's live canvas when the toggle
+/// is on (or absent and the studio is installed), the studio is installed and
+/// its bridge answers; the 2D frames otherwise.
+pub fn character_source(
+    settings_json: Option<&str>,
+    studio_installed: bool,
+    bridge_online: bool,
+    state_text: Option<&str>,
+) -> CharacterSource {
+    let enabled = parse_native_character_enabled(settings_json.unwrap_or(""), studio_installed);
+    if enabled && studio_installed && bridge_online {
+        CharacterSource::Studio(studio_character_url(state_text))
+    } else {
+        CharacterSource::Frames
+    }
 }
 
 /// One client connected to the bridge (the studio page or the desktop pet),
@@ -1363,6 +1423,107 @@ mod tests {
         assert_eq!(
             parse_waifu_install(r#"{"source":"","files":["idle.png"]}"#),
             None
+        );
+    }
+
+    #[test]
+    fn the_native_character_toggle_defaults_to_the_studio_being_installed() {
+        assert!(!parse_native_character_enabled("{}", false));
+        assert!(parse_native_character_enabled("{}", true));
+        assert!(!parse_native_character_enabled("not json", false));
+        assert!(parse_native_character_enabled("not json", true));
+        assert!(!parse_native_character_enabled(
+            r#"{"live2dNativeCharacter":false}"#,
+            true
+        ));
+        assert!(parse_native_character_enabled(
+            r#"{"live2dNativeCharacter":true}"#,
+            false
+        ));
+        assert!(
+            parse_native_character_enabled(r#"{"live2dNativeCharacter":"false"}"#, true),
+            "a non-boolean value falls back to the studio default"
+        );
+        assert!(!parse_native_character_enabled(
+            r#"{"live2dNativeCharacter":"false"}"#,
+            false
+        ));
+        assert!(!parse_native_character_enabled(
+            r#"{"live2dNativeCharacter":1}"#,
+            false
+        ));
+        assert_eq!(
+            encode_native_character_enabled(true),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            encode_native_character_enabled(false),
+            serde_json::json!(false)
+        );
+        let json = serde_json::json!({ NATIVE_CHARACTER_SETTINGS_KEY: encode_native_character_enabled(false) })
+            .to_string();
+        assert!(!parse_native_character_enabled(&json, true));
+    }
+
+    #[test]
+    fn the_studio_character_url_uses_the_persisted_port_and_falls_back_to_the_pinned_one() {
+        assert_eq!(
+            studio_character_url(None),
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+        );
+        assert_eq!(
+            studio_character_url(Some("not json")),
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+        );
+        assert_eq!(
+            studio_character_url(Some(r#"{"pid":42,"port":0}"#)),
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+        );
+        assert_eq!(
+            studio_character_url(Some(r#"{"pid":42,"port":5181}"#)),
+            "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy"
+        );
+    }
+
+    #[test]
+    fn the_character_source_prefers_the_studio_canvas_and_falls_back_to_the_frames() {
+        let embedded = CharacterSource::Studio(
+            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy".to_string(),
+        );
+        assert_eq!(
+            character_source(Some("{}"), true, true, None),
+            embedded,
+            "the toggle is on by default when the studio is installed"
+        );
+        assert_eq!(
+            character_source(Some(r#"{"live2dNativeCharacter":true}"#), true, true, None),
+            embedded
+        );
+        assert_eq!(
+            character_source(Some(r#"{"live2dNativeCharacter":false}"#), true, true, None),
+            CharacterSource::Frames,
+            "the user's off toggle wins over a live studio"
+        );
+        assert_eq!(
+            character_source(None, false, true, None),
+            CharacterSource::Frames,
+            "an absent toggle with no studio falls back to the 2D frames"
+        );
+        assert_eq!(
+            character_source(Some(r#"{"live2dNativeCharacter":true}"#), false, true, None),
+            CharacterSource::Frames,
+            "a missing studio never embeds"
+        );
+        assert_eq!(
+            character_source(Some("{}"), true, false, None),
+            CharacterSource::Frames,
+            "an offline bridge falls back to the 2D frames"
+        );
+        assert_eq!(
+            character_source(Some("{}"), true, true, Some(r#"{"pid":42,"port":5181}"#)),
+            CharacterSource::Studio(
+                "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy".to_string()
+            )
         );
     }
 }

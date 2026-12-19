@@ -773,6 +773,10 @@ impl Workspace {
     /// Tower panes are told apart: a hidden tab drops their page, while a
     /// screen or popover over them only conceals it, so it keeps its state.
     pub(super) fn sync_web_views(&mut self, covered: bool, cx: &mut App) {
+        // The embedded Live2D character (S19/T14) is a native web view too: it
+        // conceals itself while a screen, dialog or maximized card covers the
+        // window and shows again once nothing does.
+        crate::features::waifu::set_native_covered(covered, cx);
         let in_tab: std::collections::HashSet<PaneId> = self
             .tab()
             .map(|tab| tab.leaves().into_iter().collect())

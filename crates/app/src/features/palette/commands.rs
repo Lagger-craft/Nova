@@ -973,7 +973,6 @@ mod tests {
                 ("hotkeys", Screen::Hotkeys),
                 ("changelog", Screen::Changelog),
                 ("bug", Screen::Bug),
-                ("gentle:music", Screen::Music),
                 ("gentle:customize", Screen::Settings),
                 ("history", Screen::PromptHistory),
                 ("gentle:persona", Screen::Persona),

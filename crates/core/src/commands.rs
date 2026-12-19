@@ -89,7 +89,6 @@ pub fn route(text: &str) -> Option<Screen> {
         "gentle:commands" => Screen::Palette,
         "gentle:changes" => Screen::Changes,
         "gentle:tower" => Screen::Tower,
-        "gentle:music" => Screen::Music,
         "gentle:customize" if args.is_empty() => Screen::Settings,
         "history" if args.is_empty() => Screen::PromptHistory,
         "gentle:persona" if args.is_empty() => Screen::Persona,
@@ -500,10 +499,6 @@ mod tests {
         assert_eq!(route("gentle:commands"), Some(Screen::Palette));
         assert_eq!(route("gentle:changes"), Some(Screen::Changes));
         assert_eq!(route("gentle:tower"), Some(Screen::Tower));
-        assert_eq!(route("gentle:music"), Some(Screen::Music));
-        assert_eq!(route("/gentle:music pause"), Some(Screen::Music));
-        assert!(!extension_pending("gentle:music", Some(false)));
-        assert!(!soon("gentle:music"));
         for (name, screen) in [
             ("gentle:customize", Screen::Settings),
             ("history", Screen::PromptHistory),

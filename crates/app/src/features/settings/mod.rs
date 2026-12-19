@@ -344,7 +344,7 @@ impl SettingsView {
             remote: remote::RemoteUi::new(window, cx),
             telemetry: telemetry::TelemetryUi::default(),
             previews: previews::Previews::default(),
-            waifu_art: waifu_art::WaifuArtUi::default(),
+            waifu_art: waifu_art::WaifuArtUi::new(window, cx),
         };
         #[cfg(test)]
         if cx.has_global::<InertSettingsProbes>() {
@@ -382,6 +382,7 @@ impl SettingsView {
         self.keymap.refresh_placeholder(window, cx);
         self.bug_report.refresh_placeholder(window, cx);
         self.mcp.refresh_placeholders(window, cx);
+        self.waifu_art.refresh_placeholder(window, cx);
         cx.notify();
     }
 

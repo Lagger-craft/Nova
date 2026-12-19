@@ -580,6 +580,8 @@ pub const WAIFU_FRAME_FILES: [&str; 4] = ["idle.png", "talk.png", "blink.png", "
 pub const WAIFU_FOLDER: &str = "waifu";
 /// The state file recording where the installed frames came from.
 pub const WAIFU_STATE_FILE: &str = "waifu-install.json";
+/// The app settings key that stores a user-configured waifu art `.zip` URL.
+pub const WAIFU_DOWNLOAD_URL_SETTINGS_KEY: &str = "waifuArtDownloadUrl";
 
 /// The default character model's folder inside the studio.
 pub fn studio_model_folder(studio: &Path) -> PathBuf {
@@ -659,6 +661,63 @@ pub fn art_copy_plan(source: &Path, target: &Path) -> Vec<ArtCopy> {
         .collect()
 }
 
+/// Whether two folder paths name the same location once `.` and `..`
+/// are resolved.
+pub fn same_art_folder(a: &Path, b: &Path) -> bool {
+    fn normalized(path: &Path) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => match out.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        out.pop();
+                    }
+                    Some(Component::RootDir) => {}
+                    _ => out.push(".."),
+                },
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    normalized(a) == normalized(b)
+}
+
+/// Whether `url` is an acceptable waifu art archive URL: HTTPS with a host.
+pub fn valid_waifu_download_url(url: &str) -> bool {
+    let url = url.trim();
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if url.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    !host.is_empty() && !host.starts_with('.')
+}
+
+/// The configured waifu art download URL from `settings.json`, when valid.
+pub fn parse_waifu_download_url(settings_json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(settings_json).ok()?;
+    let url = value.get(WAIFU_DOWNLOAD_URL_SETTINGS_KEY)?.as_str()?.trim();
+    valid_waifu_download_url(url).then(|| url.to_string())
+}
+
+/// The settings value written under [`WAIFU_DOWNLOAD_URL_SETTINGS_KEY`].
+pub fn encode_waifu_download_url(url: &str) -> Value {
+    Value::String(url.trim().to_string())
+}
+
 /// The recorded state of the installed waifu art.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaifuInstallState {
@@ -666,15 +725,20 @@ pub struct WaifuInstallState {
     pub files: Vec<String>,
 }
 
-/// The state to write for art installed from `source`.
-pub fn waifu_install_state(source: &Path) -> WaifuInstallState {
+/// The state to write for art installed from a labelled source (folder or URL).
+pub fn waifu_install_state_from(source: &str) -> WaifuInstallState {
     WaifuInstallState {
-        source: source.to_string_lossy().into_owned(),
+        source: source.to_string(),
         files: WAIFU_FRAME_FILES
             .iter()
             .map(|file| (*file).to_string())
             .collect(),
     }
+}
+
+/// The state to write for art installed from `source`.
+pub fn waifu_install_state(source: &Path) -> WaifuInstallState {
+    waifu_install_state_from(&source.to_string_lossy())
 }
 
 /// JSON for the waifu install state file.
@@ -1369,6 +1433,64 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn equivalent_art_folders_are_recognized_without_copying() {
+        assert!(same_art_folder(
+            Path::new("/data/nova/waifu"),
+            Path::new("/data/nova/waifu")
+        ));
+        assert!(same_art_folder(
+            Path::new("/data/nova/waifu/"),
+            Path::new("/data/nova/./waifu")
+        ));
+        assert!(same_art_folder(
+            Path::new("/data/nova/x/../waifu"),
+            Path::new("/data/nova/waifu")
+        ));
+        assert!(!same_art_folder(
+            Path::new("/data/nova/waifu"),
+            Path::new("/studio/waifu")
+        ));
+    }
+
+    #[test]
+    fn only_https_urls_with_a_host_are_accepted_for_waifu_downloads() {
+        for good in [
+            "https://example.com/waifu.zip",
+            "https://cdn.example.com:8443/a/b.zip?x=1",
+            "  https://example.com/waifu.zip  ",
+        ] {
+            assert!(valid_waifu_download_url(good), "{good}");
+        }
+        for bad in [
+            "",
+            "http://example.com/waifu.zip",
+            "file:///tmp/waifu.zip",
+            "ftp://example.com/waifu.zip",
+            "https://",
+            "https:///waifu.zip",
+            "https://:443/waifu.zip",
+            "https://example.com/a b.zip",
+            "example.com/waifu.zip",
+        ] {
+            assert!(!valid_waifu_download_url(bad), "{bad}");
+        }
+        let json = serde_json::json!({
+            WAIFU_DOWNLOAD_URL_SETTINGS_KEY: "https://example.com/waifu.zip"
+        })
+        .to_string();
+        assert_eq!(
+            parse_waifu_download_url(&json).as_deref(),
+            Some("https://example.com/waifu.zip")
+        );
+        assert_eq!(
+            parse_waifu_download_url(r#"{"waifuArtDownloadUrl":"http://example.com/waifu.zip"}"#),
+            None
+        );
+        assert_eq!(parse_waifu_download_url("{}"), None);
+        assert_eq!(parse_waifu_download_url("not json"), None);
     }
 
     #[test]

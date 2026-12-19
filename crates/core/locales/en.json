@@ -3754,5 +3754,14 @@
   "settings.appearance.waifu.choose_prompt": "Choose the waifu art folder",
   "settings.appearance.waifu.installed": "Installed from",
   "settings.appearance.waifu.art_missing": "No complete art found in",
-  "settings.appearance.waifu.install_failed": "Couldn't install the art:"
+  "settings.appearance.waifu.install_failed": "Couldn't install the art:",
+  "settings.appearance.waifu.already_installed": "The selected folder is already the installed art",
+  "settings.appearance.waifu.download_url": "Waifu art download URL",
+  "settings.appearance.waifu.download_url_hint": "Optional HTTPS link to a .zip containing idle.png, talk.png, blink.png and talk-blink.png. Used when the studio model isn't found.",
+  "settings.appearance.waifu.download_url_placeholder": "https://example.com/waifu.zip",
+  "settings.appearance.waifu.install_from_url": "Install from URL",
+  "settings.appearance.waifu.downloading": "Downloading the art…",
+  "settings.appearance.waifu.url_invalid": "Enter an HTTPS URL with a host",
+  "settings.appearance.waifu.download_failed": "Couldn't download the art:",
+  "settings.appearance.waifu.invalid_archive": "The downloaded file isn't a valid waifu art archive:"
 }

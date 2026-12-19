@@ -3754,5 +3754,14 @@
   "settings.appearance.waifu.choose_prompt": "Elige la carpeta del arte de la waifu",
   "settings.appearance.waifu.installed": "Instalado desde",
   "settings.appearance.waifu.art_missing": "No se encontró arte completo en",
-  "settings.appearance.waifu.install_failed": "No se pudo instalar el arte:"
+  "settings.appearance.waifu.install_failed": "No se pudo instalar el arte:",
+  "settings.appearance.waifu.already_installed": "La carpeta seleccionada ya es el arte instalado",
+  "settings.appearance.waifu.download_url": "URL de descarga del arte de la waifu",
+  "settings.appearance.waifu.download_url_hint": "Enlace HTTPS opcional a un .zip con idle.png, talk.png, blink.png y talk-blink.png. Se usa cuando no se encuentra el modelo del estudio.",
+  "settings.appearance.waifu.download_url_placeholder": "https://ejemplo.com/waifu.zip",
+  "settings.appearance.waifu.install_from_url": "Instalar desde URL",
+  "settings.appearance.waifu.downloading": "Descargando el arte…",
+  "settings.appearance.waifu.url_invalid": "Escribe una URL HTTPS con host",
+  "settings.appearance.waifu.download_failed": "No se pudo descargar el arte:",
+  "settings.appearance.waifu.invalid_archive": "El archivo descargado no es un arte de waifu válido:"
 }

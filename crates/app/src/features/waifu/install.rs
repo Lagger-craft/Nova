@@ -5,7 +5,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gentle_core::live2d::{self, WaifuPaths};
 
@@ -22,6 +22,10 @@ pub fn art_generation() -> u64 {
 pub enum WaifuInstallError {
     StudioNotFound(PathBuf),
     ArtNotFound(PathBuf),
+    AlreadyInstalled,
+    InvalidUrl,
+    Download(String),
+    BadArchive(String),
     Io(String),
 }
 
@@ -30,7 +34,11 @@ impl fmt::Display for WaifuInstallError {
         match self {
             Self::StudioNotFound(path) => write!(f, "studio not found at {}", path.display()),
             Self::ArtNotFound(path) => write!(f, "no complete waifu art in {}", path.display()),
-            Self::Io(error) => write!(f, "{error}"),
+            Self::AlreadyInstalled => write!(f, "the selected folder is already the installed art"),
+            Self::InvalidUrl => write!(f, "the waifu art download URL must be HTTPS with a host"),
+            Self::Download(error) | Self::BadArchive(error) | Self::Io(error) => {
+                write!(f, "{error}")
+            }
         }
     }
 }
@@ -84,11 +92,16 @@ pub fn ensure_default_art(paths: &WaifuPaths) -> Result<Option<PathBuf>, String>
     if has_required_art(&paths.target) {
         return Ok(None);
     }
-    let Some(source) = live2d::detect_art_source(&paths.studio, |path| path.is_file()) else {
-        return Ok(None);
-    };
-    copy_and_record(paths, &source).map_err(|error| error.to_string())?;
-    Ok(Some(source))
+    if let Some(source) = live2d::detect_art_source(&paths.studio, |path| path.is_file()) {
+        copy_and_record(paths, &source).map_err(|error| error.to_string())?;
+        return Ok(Some(source));
+    }
+    if let Some(url) = configured_download_url()
+        && let Ok(source) = install_from_url(paths, &url)
+    {
+        return Ok(Some(source));
+    }
+    Ok(None)
 }
 
 /// Startup hook: install the default art best-effort and never fail the app.
@@ -120,18 +133,203 @@ pub fn install_from_folder(
     Ok(source)
 }
 
-fn copy_and_record(paths: &WaifuPaths, source: &Path) -> Result<(), WaifuInstallError> {
-    let plan = live2d::art_copy_plan(source, &paths.target);
-    for entry in &plan {
-        if let Some(parent) = entry.to.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| io_error(&entry.to, error))?;
-        }
-        std::fs::copy(&entry.from, &entry.to).map_err(|error| io_error(&entry.to, error))?;
+/// The valid waifu art download URL saved in the app settings, if any.
+pub fn configured_download_url() -> Option<String> {
+    let path = crate::shared::themes::store_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    live2d::parse_waifu_download_url(&text)
+}
+
+/// Saves (or clears) the waifu art download URL in the app settings.
+pub fn save_download_url(url: &str) -> std::io::Result<()> {
+    let path = crate::shared::themes::store_path().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "this system has no app data folder",
+        )
+    })?;
+    crate::shared::themes::write_key(
+        &path,
+        live2d::WAIFU_DOWNLOAD_URL_SETTINGS_KEY,
+        live2d::encode_waifu_download_url(url),
+    )
+}
+
+const MAX_ART_ARCHIVE: u64 = 64 << 20;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Install the art from a configured HTTPS `.zip` archive.
+pub fn install_from_url(paths: &WaifuPaths, url: &str) -> Result<PathBuf, WaifuInstallError> {
+    let url = url.trim();
+    if !live2d::valid_waifu_download_url(url) {
+        return Err(WaifuInstallError::InvalidUrl);
     }
-    let state = live2d::waifu_install_state(source);
-    write_state_atomic(&paths.state, &state).map_err(|error| io_error(&paths.state, error))?;
-    ART_GENERATION.fetch_add(1, Ordering::Release);
+    let archive = download_archive(url)?;
+    install_staged(paths, url, |staging| extract_frames(&archive, staging))?;
+    Ok(PathBuf::from(url))
+}
+
+fn download_archive(url: &str) -> Result<Vec<u8>, WaifuInstallError> {
+    let agent: ureq::Agent = crate::shared::http::config()
+        .http_status_as_error(false)
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|error| WaifuInstallError::Download(error.to_string()))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(WaifuInstallError::Download(format!("HTTP {status}")));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_ART_ARCHIVE)
+        .read_to_vec()
+        .map_err(|error| WaifuInstallError::Download(error.to_string()))
+}
+
+fn extract_frames(archive: &[u8], staging: &Path) -> Result<(), WaifuInstallError> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))
+        .map_err(|error| WaifuInstallError::BadArchive(error.to_string()))?;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|error| WaifuInstallError::BadArchive(error.to_string()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(entry_name) = entry.name() else {
+            continue;
+        };
+        let Some(name) = Path::new(entry_name.as_ref())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if !live2d::WAIFU_FRAME_FILES.contains(&name.as_str()) {
+            continue;
+        }
+        let out = staging.join(&name);
+        let mut file = std::fs::File::create(&out).map_err(|error| io_error(&out, error))?;
+        std::io::copy(&mut entry, &mut file).map_err(|error| io_error(&out, error))?;
+    }
+    let missing: Vec<_> = live2d::WAIFU_FRAME_FILES
+        .iter()
+        .filter(|file| !staging.join(file).is_file())
+        .map(|file| (*file).to_string())
+        .collect();
+    if !missing.is_empty() {
+        return Err(WaifuInstallError::BadArchive(format!(
+            "missing {}",
+            missing.join(", ")
+        )));
+    }
     Ok(())
+}
+
+fn copy_and_record(paths: &WaifuPaths, source: &Path) -> Result<(), WaifuInstallError> {
+    if resolves_to_same_art(source, &paths.target) {
+        return Err(WaifuInstallError::AlreadyInstalled);
+    }
+    let label = source.to_string_lossy();
+    install_staged(paths, &label, |staging| {
+        for file in live2d::WAIFU_FRAME_FILES {
+            let from = source.join(file);
+            std::fs::copy(&from, staging.join(file)).map_err(|error| io_error(&from, error))?;
+        }
+        Ok(())
+    })
+}
+
+fn resolves_to_same_art(source: &Path, target: &Path) -> bool {
+    if live2d::same_art_folder(source, target) {
+        return true;
+    }
+    let (Ok(source), Ok(target)) = (std::fs::canonicalize(source), std::fs::canonicalize(target))
+    else {
+        return false;
+    };
+    live2d::same_art_folder(&source, &target)
+        || live2d::WAIFU_FRAME_FILES
+            .iter()
+            .all(|file| same_file(&source.join(file), &target.join(file)))
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
+fn install_staged(
+    paths: &WaifuPaths,
+    source_label: &str,
+    stage: impl FnOnce(&Path) -> Result<(), WaifuInstallError>,
+) -> Result<(), WaifuInstallError> {
+    let parent = paths.target.parent().ok_or_else(|| {
+        WaifuInstallError::Io(format!("{} has no parent folder", paths.target.display()))
+    })?;
+    std::fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+    let staging = temp_sibling(&paths.target, "staging");
+    std::fs::create_dir_all(&staging).map_err(|error| io_error(&staging, error))?;
+    let result = (|| {
+        stage(&staging)?;
+        let backup = temp_sibling(&paths.target, "backup");
+        let had_target = paths.target.exists();
+        if had_target {
+            std::fs::rename(&paths.target, &backup)
+                .map_err(|error| io_error(&paths.target, error))?;
+        }
+        if let Err(error) = std::fs::rename(&staging, &paths.target) {
+            if had_target {
+                let _ = std::fs::rename(&backup, &paths.target);
+            }
+            return Err(io_error(&paths.target, error));
+        }
+        let state = live2d::waifu_install_state_from(source_label);
+        if let Err(error) = write_state_atomic(&paths.state, &state) {
+            let _ = std::fs::rename(&paths.target, &staging);
+            if had_target {
+                let _ = std::fs::rename(&backup, &paths.target);
+            }
+            return Err(io_error(&paths.state, error));
+        }
+        if had_target {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    if result.is_ok() {
+        ART_GENERATION.fetch_add(1, Ordering::Release);
+    }
+    result
+}
+
+fn temp_sibling(target: &Path, tag: &str) -> PathBuf {
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(live2d::WAIFU_FOLDER);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    dir.join(format!(".{name}.{tag}.{}-{nanos}", std::process::id()))
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> WaifuInstallError {
@@ -168,7 +366,8 @@ mod tests {
     use gentle_core::live2d;
 
     use super::{
-        WaifuInstallError, ensure_default_art, install_from_folder, install_from_studio, status,
+        WaifuInstallError, art_generation, ensure_default_art, install_from_folder,
+        install_from_studio, status,
     };
 
     struct TempDir(PathBuf);
@@ -337,6 +536,89 @@ mod tests {
         let state =
             live2d::parse_waifu_install(&std::fs::read_to_string(&paths.state).unwrap()).unwrap();
         assert_eq!(state.source, studio_dir.to_string_lossy());
+    }
+
+    #[test]
+    fn choosing_the_installed_folder_is_refused_without_touching_the_art() {
+        let tmp = TempDir::new("same");
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        let paths = live2d::waifu_paths(&home, Some(&data));
+        write_frames(&paths.target, "installed");
+        let before_generation = art_generation();
+
+        assert_eq!(
+            install_from_folder(&paths, &paths.target),
+            Err(WaifuInstallError::AlreadyInstalled)
+        );
+        assert_eq!(
+            install_from_folder(&paths, &paths.target.join(".")),
+            Err(WaifuInstallError::AlreadyInstalled)
+        );
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&paths.target, &link).unwrap();
+            assert_eq!(
+                install_from_folder(&paths, &link),
+                Err(WaifuInstallError::AlreadyInstalled)
+            );
+        }
+        assert_frames(&paths.target, "installed");
+        assert_eq!(art_generation(), before_generation);
+        assert!(!paths.state.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_copy_failure_leaves_the_previous_installation_and_generation_untouched() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = TempDir::new("partial");
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        let paths = live2d::waifu_paths(&home, Some(&data));
+        write_frames(&paths.target, "old");
+        let custom = tmp.path().join("custom");
+        write_frames(&custom, "custom");
+        let blocked = custom.join("blink.png");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let before_generation = art_generation();
+
+        assert!(matches!(
+            install_from_folder(&paths, &custom),
+            Err(WaifuInstallError::Io(_))
+        ));
+        assert_frames(&paths.target, "old");
+        assert_eq!(art_generation(), before_generation);
+        assert!(!paths.state.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(paths.target.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("staging") || name.contains("backup"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging removed: {leftovers:?}");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn a_state_write_failure_restores_the_previous_installation_and_generation() {
+        let tmp = TempDir::new("state-fail");
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        let paths = live2d::waifu_paths(&home, Some(&data));
+        write_frames(&paths.target, "old");
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let custom = tmp.path().join("custom");
+        write_frames(&custom, "custom");
+        let before_generation = art_generation();
+
+        assert!(matches!(
+            install_from_folder(&paths, &custom),
+            Err(WaifuInstallError::Io(_))
+        ));
+        assert_frames(&paths.target, "old");
+        assert_eq!(art_generation(), before_generation);
     }
 
     #[test]

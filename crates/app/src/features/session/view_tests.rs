@@ -5337,30 +5337,6 @@ fn native_commands_with_invalid_arguments_preserve_the_composer(cx: &mut TestApp
     }
 }
 
-/// Music arguments reach the window's existing player instead of Pi.
-#[gpui::test]
-fn music_controls_and_mood_are_dispatched_locally(cx: &mut TestAppContext) {
-    let (tab, cx) = slash_tab(&[], cx);
-    let commands: Rc<RefCell<Vec<String>>> = Rc::default();
-    let received = commands.clone();
-    let _subscription = cx.cx.update(|cx| {
-        cx.subscribe(&tab.view, move |_, event: &super::SessionEvent, _| {
-            if let super::SessionEvent::MusicCommand(args) = event {
-                received.borrow_mut().push(args.clone());
-            }
-        })
-    });
-    for args in ["play", "pause", "next", "stop", "status", "rainy jazz"] {
-        type_in_composer(&tab.view, cx, &format!("/gentle:music {args}"));
-        press_enter(&tab.view, cx);
-        cx.run_until_parked();
-        assert_eq!(composer_text(&tab.view, cx), "");
-        assert_eq!(commands.borrow().last().map(String::as_str), Some(args));
-    }
-    assert_eq!(commands.borrow().len(), 6);
-    assert_eq!(sent_prompts(&tab.view, cx), 0);
-}
-
 #[gpui::test]
 fn soon_commands_are_visible_but_not_sent(cx: &mut TestAppContext) {
     let (tab, cx) = slash_tab(&[], cx);

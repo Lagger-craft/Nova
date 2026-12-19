@@ -361,12 +361,7 @@ impl SessionView {
                 true
             }
             builtins::Submit::Open(screen) => {
-                if screen == gentle_core::commands::Screen::Music
-                    && let Some((_, args)) = builtins::split_command(text)
-                    && !args.is_empty()
-                {
-                    cx.emit(SessionEvent::MusicCommand(args.to_string()));
-                } else if screen == gentle_core::commands::Screen::Bug
+                if screen == gentle_core::commands::Screen::Bug
                     && let Some((_, hint)) = builtins::split_command(text)
                     && !hint.is_empty()
                 {

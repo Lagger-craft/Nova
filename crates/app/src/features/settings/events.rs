@@ -24,8 +24,6 @@ pub enum SettingsEvent {
     ShellCommand(String),
     /// `gentle-shell upgrade` finished: agent tabs restart on the new version.
     BackendUpdated,
-    /// gentle-stream was installed or removed: the title bar's ♪ follows.
-    MusicChanged,
     /// Configuration → Devices' switches changed.
     DevicesChanged(crate::features::setup::devices::Prefs),
     /// An action from the Setup & requirements checklist (sign in, a

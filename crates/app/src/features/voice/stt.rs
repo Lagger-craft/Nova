@@ -301,7 +301,7 @@ pub fn transcribe_api(wav: &Path) -> Result<String, VoiceError> {
         .send(bytes)
         .map_err(|err| VoiceError::new(format!("STT API request failed ({err})")))?;
     let status = response.status().as_u16();
-    if status < 200 || status >= 300 {
+    if !(200..300).contains(&status) {
         return Err(VoiceError::new(format!("STT API returned HTTP {}", status)));
     }
     let mut body_bytes = Vec::new();

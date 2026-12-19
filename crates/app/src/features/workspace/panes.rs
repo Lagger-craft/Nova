@@ -386,7 +386,6 @@ impl Workspace {
                 });
                 cx.notify();
             }
-            _ => {}
         }
     }
 

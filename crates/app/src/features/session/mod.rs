@@ -95,8 +95,6 @@ pub enum SessionEvent {
     OpenScreen(gentle_core::commands::Screen),
     /// A typed /bug description, kept in the local report draft.
     BugReport(String),
-    /// Explicit music controls or mood text, handled by the window's player.
-    MusicCommand(String),
     /// Pi forked this process; restore the original in its old layout.
     ForkCreated {
         original: PathBuf,

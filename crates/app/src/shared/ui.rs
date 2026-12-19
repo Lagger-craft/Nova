@@ -1578,13 +1578,6 @@ pub(crate) fn request_animation_frame(window: &Window) {
     window.request_animation_frame();
 }
 
-/// Redraw the view being drawn after [`SLOW_FRAME`], once however many
-/// indicators it holds. Nothing with reduced motion.
-#[track_caller]
-pub(crate) fn request_slow_frame(window: &mut Window, cx: &mut App) {
-    request_frame_from(std::panic::Location::caller(), SLOW_FRAME, window, cx);
-}
-
 /// Redraw the view being drawn after `delay`, once however many elements
 /// ask. Nothing with reduced motion.
 #[track_caller]

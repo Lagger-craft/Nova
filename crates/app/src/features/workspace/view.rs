@@ -1052,7 +1052,7 @@ impl Workspace {
             },
             // No workspace yet: the explorer chooses the first one.
             // Sin workspace ni pestaña: mostrar el personaje integrado en la app (S9, S15).
-            _ => cx.new(|cx| CharacterMainView::new(cx)).into_any_element(),
+            _ => cx.new(CharacterMainView::new).into_any_element(),
         }
     }
 }

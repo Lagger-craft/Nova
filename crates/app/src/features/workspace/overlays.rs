@@ -1070,7 +1070,6 @@ impl Workspace {
                         ),
                     }
                 }
-                _ => {}
             },
         );
         self.show_overlay(Overlay::Settings(view), subscription, window, cx);

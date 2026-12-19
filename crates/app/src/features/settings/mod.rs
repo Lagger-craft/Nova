@@ -53,6 +53,7 @@ mod theme;
 mod todo_style;
 mod upgrade;
 mod view;
+mod waifu_art;
 mod workspaces;
 
 pub use claude::forget_claude_auth;
@@ -171,6 +172,8 @@ pub struct SettingsView {
     /// Appearance › Workspace's miniatures: the measured width, the pointed
     /// tile and the tiles' focus.
     previews: previews::Previews,
+    /// Appearance › Waifu art: the last install's feedback.
+    waifu_art: waifu_art::WaifuArtUi,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -341,6 +344,7 @@ impl SettingsView {
             remote: remote::RemoteUi::new(window, cx),
             telemetry: telemetry::TelemetryUi::default(),
             previews: previews::Previews::default(),
+            waifu_art: waifu_art::WaifuArtUi::default(),
         };
         #[cfg(test)]
         if cx.has_global::<InertSettingsProbes>() {

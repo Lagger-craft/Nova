@@ -40,6 +40,7 @@ pub(super) fn render(
                 .child(view.background_section(cx)),
         ),
         SettingsPage::AppearanceEffects => stack.child(view.effects_section(cx)),
+        SettingsPage::AppearanceWaifu => stack.child(view.waifu_art_section(cx)),
         SettingsPage::AppearanceTerminal => stack.child(terminal(snapshot?, cx)),
         // Workspace (`render_page` only sends Appearance's pages here).
         _ => stack

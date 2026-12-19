@@ -34,6 +34,7 @@ use gpui_kit::*;
 
 use crate::shared::{themes, ui};
 
+pub mod install;
 mod setting;
 
 use setting::{SETTINGS_KEY, encode_shown, parse_shown};
@@ -200,6 +201,7 @@ fn apply(event: WaifuEvent, cx: &mut App) {
 /// Open the one overlay surface when the setting shows it. Starting without
 /// art is fine: every frame falls back to a plain coloured shape.
 pub fn init(cx: &mut App) {
+    install::ensure_default_art_best_effort();
     ensure_bridge(cx);
     let show = persisted_shown();
     cx.set_global(WaifuShown(show));
@@ -786,13 +788,9 @@ mod niri {
     }
 }
 
-/// Where NekoPix's four PNGs live: never in the repository.
+/// Where the character frames live: never in the repository.
 fn art_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"));
-    base.join("nova").join("waifu")
+    install::default_paths().target
 }
 
 #[derive(Default)]
@@ -801,6 +799,7 @@ struct Frames {
     talk: Option<Arc<Image>>,
     blink: Option<Arc<Image>>,
     talk_blink: Option<Arc<Image>>,
+    generation: u64,
 }
 
 impl Frames {
@@ -816,6 +815,14 @@ impl Frames {
             talk: load("talk"),
             blink: load("blink"),
             talk_blink: load("talk-blink"),
+            generation: install::art_generation(),
+        }
+    }
+
+    /// Reload the frames when Settings installed new art since the last load.
+    fn refresh_if_needed(&mut self) {
+        if self.generation != install::art_generation() {
+            *self = Self::load();
         }
     }
 
@@ -845,6 +852,7 @@ impl WaifuView {
 
 impl Render for WaifuView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames.refresh_if_needed();
         let state = cx.global::<Overlay>().state;
         let now_ms = (ui::live_clock() * 1_000.) as u64;
         let eyes_closed = self.blink.tick(now_ms);
@@ -941,6 +949,7 @@ impl CharacterView {
 
 impl Render for CharacterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames.refresh_if_needed();
         let Some(overlay) = cx.try_global::<Overlay>() else {
             // La ventana puede pintarse antes de que la app inicialice el
             // overlay (por ejemplo en tests del workspace): un marcador

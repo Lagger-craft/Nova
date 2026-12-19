@@ -129,6 +129,7 @@ pub(super) enum SettingsPage {
     AppearanceTypography,
     AppearanceThemes,
     AppearanceEffects,
+    AppearanceWaifu,
     AppearanceTerminal,
     KeyboardKeymap,
     KeyboardShortcuts,
@@ -165,7 +166,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -176,6 +177,7 @@ impl SettingsPage {
         Self::AppearanceTypography,
         Self::AppearanceThemes,
         Self::AppearanceEffects,
+        Self::AppearanceWaifu,
         Self::AppearanceTerminal,
         Self::KeyboardKeymap,
         Self::KeyboardShortcuts,
@@ -272,6 +274,13 @@ impl SettingsPage {
                 "settings.nav.appearance.effects",
                 "settings.nav.appearance.effects.description",
                 "transparency window opacity blur glass contrast readable readability accessibility scene motion decorations typing kisses hearts particles waifu overlay companion panel borders border outline edge lines oled",
+            ),
+            Self::AppearanceWaifu => (
+                C::Appearance,
+                "settings-nav-appearance-waifu",
+                "settings.nav.appearance.waifu",
+                "settings.nav.appearance.waifu.description",
+                "waifu character avatar art frames studio model install source folder replace copy",
             ),
             Self::AppearanceTerminal => (
                 C::Appearance,

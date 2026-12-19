@@ -49,6 +49,7 @@ impl SettingsView {
             | SettingsPage::AppearanceTypography
             | SettingsPage::AppearanceThemes
             | SettingsPage::AppearanceEffects
+            | SettingsPage::AppearanceWaifu
             | SettingsPage::AppearanceTerminal => appearance::render(self, page, snapshot, cx),
             SettingsPage::KeyboardKeymap => Some(page_.child(self.keyboard_section(cx))),
             SettingsPage::KeyboardShortcuts => Some(

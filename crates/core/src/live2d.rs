@@ -512,6 +512,122 @@ pub fn parse_status(json: &str) -> Result<BridgeStatus, serde_json::Error> {
     serde_json::from_str(json)
 }
 
+// ── Waifu art installation (S21/T13) ─────────────────────────────────────────
+
+/// The four frames the in-app character renders, inside `<data>/nova/waifu`.
+pub const WAIFU_FRAME_FILES: [&str; 4] = ["idle.png", "talk.png", "blink.png", "talk-blink.png"];
+/// The waifu folder under Nova's app data folder.
+pub const WAIFU_FOLDER: &str = "waifu";
+/// The state file recording where the installed frames came from.
+pub const WAIFU_STATE_FILE: &str = "waifu-install.json";
+
+/// The default character model's folder inside the studio.
+pub fn studio_model_folder(studio: &Path) -> PathBuf {
+    studio.join("public").join("characters").join(CHARACTER_ID)
+}
+
+/// The paths involved in installing the default waifu art.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaifuPaths {
+    pub studio: PathBuf,
+    pub target: PathBuf,
+    pub state: PathBuf,
+}
+
+/// Resolves the studio, target and state paths without touching the filesystem.
+pub fn waifu_paths(home: &Path, xdg_data_home: Option<&Path>) -> WaifuPaths {
+    let base = xdg_data_home
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let data = base.join("nova");
+    WaifuPaths {
+        studio: studio_folder(home),
+        target: data.join(WAIFU_FOLDER),
+        state: data.join(WAIFU_STATE_FILE),
+    }
+}
+
+/// The target folder where the character frames live.
+pub fn waifu_art_dir(home: &Path, xdg_data_home: Option<&Path>) -> PathBuf {
+    waifu_paths(home, xdg_data_home).target
+}
+
+/// Whether `dir` has every required frame, judged by `exists`.
+pub fn required_art_present(dir: &Path, exists: impl Fn(&Path) -> bool) -> bool {
+    WAIFU_FRAME_FILES.iter().all(|file| exists(&dir.join(file)))
+}
+
+/// Candidate art folders inside `root`, most specific first.
+pub fn studio_art_candidates(root: &Path) -> Vec<PathBuf> {
+    let model = studio_model_folder(root);
+    let source = root.join("src").join("characters").join(CHARACTER_ID);
+    vec![
+        model.clone(),
+        model.join("waifu"),
+        root.join("public").join("waifu"),
+        source.clone(),
+        source.join("waifu"),
+        root.join("assets").join("waifu"),
+        root.join("waifu"),
+        root.to_path_buf(),
+    ]
+}
+
+/// Pure detection: the first candidate folder whose required frames exist.
+pub fn detect_art_source(root: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    studio_art_candidates(root)
+        .into_iter()
+        .find(|dir| required_art_present(dir, &exists))
+}
+
+/// One image copy from the source folder to the target folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtCopy {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// One copy per required frame from `source` into `target`.
+pub fn art_copy_plan(source: &Path, target: &Path) -> Vec<ArtCopy> {
+    WAIFU_FRAME_FILES
+        .iter()
+        .map(|file| ArtCopy {
+            from: source.join(file),
+            to: target.join(file),
+        })
+        .collect()
+}
+
+/// The recorded state of the installed waifu art.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaifuInstallState {
+    pub source: String,
+    pub files: Vec<String>,
+}
+
+/// The state to write for art installed from `source`.
+pub fn waifu_install_state(source: &Path) -> WaifuInstallState {
+    WaifuInstallState {
+        source: source.to_string_lossy().into_owned(),
+        files: WAIFU_FRAME_FILES
+            .iter()
+            .map(|file| (*file).to_string())
+            .collect(),
+    }
+}
+
+/// JSON for the waifu install state file.
+pub fn encode_waifu_install(state: &WaifuInstallState) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(state)
+}
+
+/// Reads a waifu install state file; garbage or an empty source means none.
+pub fn parse_waifu_install(text: &str) -> Option<WaifuInstallState> {
+    let state: WaifuInstallState = serde_json::from_str(text).ok()?;
+    (!state.source.trim().is_empty()).then_some(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1123,5 +1239,130 @@ mod tests {
         ));
         assert_eq!(encode_open_window_on_start(true), serde_json::json!(true));
         assert_eq!(encode_open_window_on_start(false), serde_json::json!(false));
+    }
+    #[test]
+    fn waifu_paths_use_xdg_data_home_and_default_to_the_app_data_folder() {
+        let home = Path::new("/home/devel");
+        let default = waifu_paths(home, None);
+        assert_eq!(
+            default.studio,
+            Path::new("/home/devel/Projects/langcore-live2d-studio")
+        );
+        assert_eq!(
+            default.target,
+            Path::new("/home/devel/.local/share/nova/waifu")
+        );
+        assert_eq!(
+            default.state,
+            Path::new("/home/devel/.local/share/nova/waifu-install.json")
+        );
+        assert_eq!(
+            studio_model_folder(&default.studio),
+            Path::new("/home/devel/Projects/langcore-live2d-studio/public/characters/shuangxian")
+        );
+
+        let empty = waifu_paths(home, Some(Path::new("")));
+        assert_eq!(
+            empty.target, default.target,
+            "an empty XDG_DATA_HOME is unset"
+        );
+
+        let custom = waifu_paths(home, Some(Path::new("/data/home")));
+        assert_eq!(custom.target, Path::new("/data/home/nova/waifu"));
+        assert_eq!(
+            custom.state,
+            Path::new("/data/home/nova/waifu-install.json")
+        );
+        assert_eq!(
+            waifu_art_dir(home, Some(Path::new("/data/home"))),
+            custom.target
+        );
+        assert_eq!(
+            waifu_art_dir(home, None),
+            Path::new("/home/devel/.local/share/nova/waifu")
+        );
+    }
+
+    #[test]
+    fn the_copy_plan_maps_every_required_frame_from_source_to_target() {
+        let source = Path::new("/studio/public/characters/shuangxian");
+        let target = Path::new("/data/nova/waifu");
+        let plan = art_copy_plan(source, target);
+        assert_eq!(
+            plan,
+            vec![
+                ArtCopy {
+                    from: source.join("idle.png"),
+                    to: target.join("idle.png"),
+                },
+                ArtCopy {
+                    from: source.join("talk.png"),
+                    to: target.join("talk.png"),
+                },
+                ArtCopy {
+                    from: source.join("blink.png"),
+                    to: target.join("blink.png"),
+                },
+                ArtCopy {
+                    from: source.join("talk-blink.png"),
+                    to: target.join("talk-blink.png"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn detection_requires_all_four_frames_and_prefers_the_studio_model_folder() {
+        use std::collections::HashSet;
+        let studio = Path::new("/studio");
+        let model = studio_model_folder(studio);
+        let public_waifu = studio.join("public").join("waifu");
+        let mut present: HashSet<PathBuf> = WAIFU_FRAME_FILES
+            .iter()
+            .map(|file| model.join(file))
+            .collect();
+        assert!(required_art_present(&model, |path| present.contains(path)));
+        assert!(!required_art_present(&public_waifu, |path| present.contains(path)));
+        assert_eq!(
+            detect_art_source(studio, |path| present.contains(path)),
+            Some(model.clone())
+        );
+
+        // A partial folder never counts, even if another candidate is complete.
+        present.remove(&model.join("talk-blink.png"));
+        assert_eq!(
+            detect_art_source(studio, |path| present.contains(path)),
+            None
+        );
+        for file in WAIFU_FRAME_FILES {
+            present.insert(public_waifu.join(file));
+        }
+        assert!(!required_art_present(&model, |path| present.contains(path)));
+        assert_eq!(
+            detect_art_source(studio, |path| present.contains(path)),
+            Some(public_waifu)
+        );
+    }
+
+    #[test]
+    fn install_state_round_trips_and_rejects_garbage_or_an_empty_source() {
+        let source = Path::new("/data/nova/waifu/custom");
+        let state = waifu_install_state(source);
+        assert_eq!(state.source, "/data/nova/waifu/custom");
+        assert_eq!(
+            state.files,
+            WAIFU_FRAME_FILES
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        );
+        let json = encode_waifu_install(&state).expect("state encodes");
+        assert_eq!(parse_waifu_install(&json), Some(state));
+        assert_eq!(parse_waifu_install("not json"), None);
+        assert_eq!(parse_waifu_install("{}"), None);
+        assert_eq!(
+            parse_waifu_install(r#"{"source":"","files":["idle.png"]}"#),
+            None
+        );
     }
 }

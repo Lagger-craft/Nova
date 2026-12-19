@@ -15,9 +15,32 @@ text and text to speech) and a push-to-talk global hotkey.
 
 ## Status
 
-Work in progress. The base fork, providers, local voice, the SUPER+Z
-push-to-talk hotkey and the waifu overlay are in; the conversational round
-(voice → LLM → speech → lip-sync) is wired and under live testing.
+Work in progress on the `nova-native-rebuild` branch, in development phase:
+this is not stable or released behavior. The base fork, providers, local
+voice, the SUPER+Z push-to-talk hotkey and the waifu overlay are in; the
+conversational round (voice → LLM → speech → lip-sync) is wired and under
+live testing. The repository-level changes this branch is making are listed
+in the roadmap below.
+
+## Roadmap (`nova-native-rebuild`)
+
+What is actively changing on this branch; see
+[docs/architecture.md](docs/architecture.md) for the code layout and
+[ADR-0005](docs/adr/0005-bundled-runtime-staged-native-engine.md) for the
+staged independence plan.
+
+- **Native rebuild** — the character lives inside the app instead of a
+  separate overlay, and music and the tower (internal games) are removed.
+- **Default waifu art** — a waifu is installed automatically from the LangCore
+  Live2D studio into the app's data folder so it works on open, with a
+  settings page to change it (T13, commit `804f5ba8`). When no studio model is
+  found, a user-configured HTTPS `.zip` URL can be used instead; Nova never
+  contacts a hardcoded host.
+- **Planned** — native Live2D character integration (T14) and the full voice
+  loop: microphone VAD → STT (API or local) → agent → TTS (T15).
+- **Staged independence** — bundled runtime first, then migrating
+  agent-adjacent logic in Rust, and an aspirational native engine last (not
+  committed or scheduled).
 
 ## Features
 

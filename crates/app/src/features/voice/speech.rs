@@ -193,9 +193,10 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
     if cancelled() {
         return;
     }
-    if let Some(config) = elevenlabs::config_from_env()
-        .or_else(gentle_core::voice::elevenlabs::config_from_config_file)
-    {
+    // The file resolver already applies environment-over-file precedence
+    // per field; gating it behind `config_from_env()` would drop the file's
+    // voice/model whenever the env key alone is set.
+    if let Some(config) = gentle_core::voice::elevenlabs::config_from_config_file() {
         match elevenlabs::synthesize_cancellable(&config, text, cancelled) {
             Ok(samples) => {
                 if cancelled() {

@@ -382,9 +382,14 @@ mod tests {
         assert_eq!(config.api_key(), "file-key");
         assert_eq!(config.voice_id(), "file-voice");
         assert_eq!(config.model_id(), DEFAULT_MODEL_ID);
+        // Environment precedence is per field: the env key wins, but the
+        // file's voice/model still apply — an env-only resolver would throw
+        // them away behind its defaults.
         let from_env = resolve_config_from_file(&path, env_from(&[(ENV_API_KEY, "env-key")]))
             .expect("configured");
         assert_eq!(from_env.api_key(), "env-key");
+        assert_eq!(from_env.voice_id(), "file-voice");
+        assert_eq!(from_env.model_id(), DEFAULT_MODEL_ID);
         assert!(resolve_config_from_file(&dir.join("absent.toml"), env_from(&[])).is_none());
         let invalid = dir.join("invalid.toml");
         std::fs::write(&invalid, "not toml = [").unwrap();

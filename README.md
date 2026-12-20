@@ -36,8 +36,17 @@ staged independence plan.
   settings page to change it (T13, commit `804f5ba8`). When no studio model is
   found, a user-configured HTTPS `.zip` URL can be used instead; Nova never
   contacts a hardcoded host.
-- **Planned** — native Live2D character integration (T14) and the full voice
-  loop: microphone VAD → STT (API or local) → agent → TTS (T15).
+- **Live2D character selector** — Settings › Integrations › Live2D now lets you
+  pick which character the avatar shows while the studio bridge answers:
+  `seria` (default) or `lop-demon-maid`. The choice is saved in the app's
+  `settings.json` under `live2dCharacter` and is used both for the avatar
+  window URL and the embedded studio canvas. The `lop-demon-maid` pack must be
+  installed at
+  `~/Projects/langcore-live2d-studio/public/characters/lop-demon-maid/` (from
+  https://github.com/helplesspur/femme-soule-live2d); its software is AGPL-3.0
+  and its art assets are non-commercial only (see that repo's `ASSET-NOTICE.md`).
+- **Planned** — full native Live2D character integration (T14) and the full
+  voice loop: microphone VAD → STT (API or local) → agent → TTS (T15).
 - **Staged independence** — bundled runtime first, then migrating
   agent-adjacent logic in Rust, and an aspirational native engine last (not
   committed or scheduled).

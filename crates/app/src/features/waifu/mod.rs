@@ -124,6 +124,16 @@ pub fn set_native_character_enabled(enabled: bool) -> std::io::Result<()> {
     native::set_enabled(enabled)
 }
 
+/// The persisted Live2D character id (or the default `"seria"` when none is saved).
+pub fn persisted_character() -> String {
+    native::persisted_character()
+}
+
+/// Saves the chosen Live2D character id in the app's own settings file.
+pub fn set_character(character: &str) -> std::io::Result<()> {
+    native::set_character(character)
+}
+
 /// A screen, dialog or card covers the window: the embedded studio canvas is
 /// a native web view above GPUI, so it hides while covered.
 pub(crate) fn set_native_covered(covered: bool, cx: &mut App) {

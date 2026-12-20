@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gentle_core::live2d::{
-    CharacterSource, NATIVE_CHARACTER_SETTINGS_KEY, character_source, dev_server_state_path,
-    encode_native_character_enabled, parse_native_character_enabled,
+    CharacterSource, LIVE2D_CHARACTER_SETTINGS_KEY, NATIVE_CHARACTER_SETTINGS_KEY,
+    character_source, dev_server_state_path, encode_live2d_character,
+    encode_native_character_enabled, live2d_character, parse_native_character_enabled,
 };
 use gpui_kit::*;
 
@@ -76,11 +77,34 @@ fn state_text_in(data_dir: &Path) -> Option<String> {
 fn source_now() -> CharacterSource {
     let status = crate::features::setup::live2d::status();
     let state_text = crate::shared::data_dir::app().and_then(|dir| state_text_in(&dir));
+    let character = live2d_character(super::settings_json().as_deref());
     character_source(
         super::settings_json().as_deref(),
         status.studio_ready,
         status.bridge.is_some(),
         state_text.as_deref(),
+        &character,
+    )
+}
+
+/// The persisted character id (or [`gentle_core::live2d::CHARACTER_ID`] when
+/// none is saved).
+pub(super) fn persisted_character() -> String {
+    live2d_character(super::settings_json().as_deref())
+}
+
+/// Saves the chosen Live2D character id in the app's own settings file.
+pub(super) fn set_character(character: &str) -> std::io::Result<()> {
+    let path = themes::store_path().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "this system has no app data folder",
+        )
+    })?;
+    themes::write_key(
+        &path,
+        LIVE2D_CHARACTER_SETTINGS_KEY,
+        encode_live2d_character(character),
     )
 }
 
@@ -178,7 +202,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("temp dir");
         assert_eq!(state_text_in(tmp.path()), None);
         assert_eq!(
-            gentle_core::live2d::character_source(None, true, true, None),
+            gentle_core::live2d::character_source(None, true, true, None, "seria"),
             CharacterSource::Studio(PINNED_URL.to_string()),
             "without a persisted state file the studio answers on its pinned port"
         );
@@ -190,7 +214,7 @@ mod tests {
         .expect("state written");
         let text = state_text_in(tmp.path());
         assert_eq!(
-            gentle_core::live2d::character_source(Some("{}"), true, true, text.as_deref()),
+            gentle_core::live2d::character_source(Some("{}"), true, true, text.as_deref(), "seria"),
             CharacterSource::Studio(
                 "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy".to_string()
             ),
@@ -200,7 +224,7 @@ mod tests {
         std::fs::write(dev_server_state_path(tmp.path()), "not json").expect("garbage written");
         let text = state_text_in(tmp.path());
         assert_eq!(
-            gentle_core::live2d::character_source(Some("{}"), true, true, text.as_deref()),
+            gentle_core::live2d::character_source(Some("{}"), true, true, text.as_deref(), "seria"),
             CharacterSource::Studio(PINNED_URL.to_string()),
             "an unreadable state file falls back to the pinned port"
         );

@@ -31,8 +31,29 @@ pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
 /// The app settings key that embeds the studio's live canvas inside the app
 /// window (absent: on when the studio is installed, off otherwise).
 pub const NATIVE_CHARACTER_SETTINGS_KEY: &str = "live2dNativeCharacter";
-/// The character the avatar window opens with.
+/// The character the avatar window opens with when no saved character exists.
 pub const CHARACTER_ID: &str = "seria";
+/// The app settings key that stores the chosen Live2D character id.
+pub const LIVE2D_CHARACTER_SETTINGS_KEY: &str = "live2dCharacter";
+/// The persisted Live2D character id, when it reads and is non-empty.
+pub fn parse_live2d_character(settings_json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(settings_json).ok()?;
+    let character = value.get(LIVE2D_CHARACTER_SETTINGS_KEY)?.as_str()?.trim();
+    (!character.is_empty()).then_some(character.to_string())
+}
+
+/// The settings value written under [`LIVE2D_CHARACTER_SETTINGS_KEY`].
+pub fn encode_live2d_character(character: &str) -> Value {
+    Value::String(character.trim().to_string())
+}
+
+/// The persisted character id, else the default [`CHARACTER_ID`].
+pub fn live2d_character(settings_json: Option<&str>) -> String {
+    settings_json
+        .and_then(parse_live2d_character)
+        .unwrap_or_else(|| CHARACTER_ID.to_string())
+}
+
 /// The pet view's background preset.
 pub const PET_BG_PRESET: &str = "cozy";
 /// How recently a pet-view client must have connected for its connection to
@@ -508,27 +529,30 @@ pub enum CharacterSource {
 }
 
 /// The studio's character-only view URL for the persisted dev server state
-/// text: the state's port when it parses, else the pinned default port.
-pub fn studio_character_url(state_text: Option<&str>) -> String {
+/// text and the chosen character: the state's port when it parses, else the
+/// pinned default port.
+pub fn studio_character_url(state_text: Option<&str>, character: &str) -> String {
     let port = state_text
         .and_then(parse_dev_server_state)
         .map(|state| state.port)
         .unwrap_or(DEFAULT_PORT);
-    pet_url_on_port(port, CHARACTER_ID)
+    pet_url_on_port(port, character)
 }
 
 /// Chooses what the character shows: the studio's live canvas when the toggle
 /// is on (or absent and the studio is installed), the studio is installed and
-/// its bridge answers; the 2D frames otherwise.
+/// its bridge answers; the 2D frames otherwise. `character` is the persisted
+/// character id (or [`CHARACTER_ID`] when none is saved).
 pub fn character_source(
     settings_json: Option<&str>,
     studio_installed: bool,
     bridge_online: bool,
     state_text: Option<&str>,
+    character: &str,
 ) -> CharacterSource {
     let enabled = parse_native_character_enabled(settings_json.unwrap_or(""), studio_installed);
     if enabled && studio_installed && bridge_online {
-        CharacterSource::Studio(studio_character_url(state_text))
+        CharacterSource::Studio(studio_character_url(state_text, character))
     } else {
         CharacterSource::Frames
     }
@@ -1590,20 +1614,24 @@ mod tests {
     #[test]
     fn the_studio_character_url_uses_the_persisted_port_and_falls_back_to_the_pinned_one() {
         assert_eq!(
-            studio_character_url(None),
+            studio_character_url(None, "seria"),
             "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
-            studio_character_url(Some("not json")),
+            studio_character_url(Some("not json"), "seria"),
             "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
-            studio_character_url(Some(r#"{"pid":42,"port":0}"#)),
+            studio_character_url(Some(r#"{"pid":42,"port":0}"#), "seria"),
             "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
-            studio_character_url(Some(r#"{"pid":42,"port":5181}"#)),
+            studio_character_url(Some(r#"{"pid":42,"port":5181}"#), "seria"),
             "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy"
+        );
+        assert_eq!(
+            studio_character_url(None, "lop-demon-maid"),
+            "http://127.0.0.1:5173/?mode=pet&character=lop-demon-maid&bg=cozy"
         );
     }
 
@@ -1613,39 +1641,103 @@ mod tests {
             "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy".to_string(),
         );
         assert_eq!(
-            character_source(Some("{}"), true, true, None),
+            character_source(Some("{}"), true, true, None, "seria"),
             embedded,
             "the toggle is on by default when the studio is installed"
         );
         assert_eq!(
-            character_source(Some(r#"{"live2dNativeCharacter":true}"#), true, true, None),
+            character_source(
+                Some(r#"{"live2dNativeCharacter":true}"#),
+                true,
+                true,
+                None,
+                "seria"
+            ),
             embedded
         );
         assert_eq!(
-            character_source(Some(r#"{"live2dNativeCharacter":false}"#), true, true, None),
+            character_source(
+                Some(r#"{"live2dNativeCharacter":false}"#),
+                true,
+                true,
+                None,
+                "seria"
+            ),
             CharacterSource::Frames,
             "the user's off toggle wins over a live studio"
         );
         assert_eq!(
-            character_source(None, false, true, None),
+            character_source(None, false, true, None, "seria"),
             CharacterSource::Frames,
             "an absent toggle with no studio falls back to the 2D frames"
         );
         assert_eq!(
-            character_source(Some(r#"{"live2dNativeCharacter":true}"#), false, true, None),
+            character_source(
+                Some(r#"{"live2dNativeCharacter":true}"#),
+                false,
+                true,
+                None,
+                "seria"
+            ),
             CharacterSource::Frames,
             "a missing studio never embeds"
         );
         assert_eq!(
-            character_source(Some("{}"), true, false, None),
+            character_source(Some("{}"), true, false, None, "seria"),
             CharacterSource::Frames,
             "an offline bridge falls back to the 2D frames"
         );
         assert_eq!(
-            character_source(Some("{}"), true, true, Some(r#"{"pid":42,"port":5181}"#)),
+            character_source(
+                Some("{}"),
+                true,
+                true,
+                Some(r#"{"pid":42,"port":5181}"#),
+                "seria"
+            ),
             CharacterSource::Studio(
                 "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy".to_string()
             )
         );
+        assert_eq!(
+            character_source(Some("{}"), true, true, None, "lop-demon-maid"),
+            CharacterSource::Studio(
+                "http://127.0.0.1:5173/?mode=pet&character=lop-demon-maid&bg=cozy".to_string()
+            ),
+            "a saved character is used in the studio URL"
+        );
+    }
+
+    #[test]
+    fn the_persisted_live2d_character_is_read_and_saved() {
+        assert_eq!(
+            parse_live2d_character(r#"{"live2dCharacter":"lop-demon-maid"}"#),
+            Some("lop-demon-maid".to_string())
+        );
+        assert_eq!(
+            parse_live2d_character(r#"{"live2dCharacter":"seria"}"#),
+            Some("seria".to_string())
+        );
+        assert_eq!(parse_live2d_character(r#"{}"#), None);
+        assert_eq!(parse_live2d_character(r#"{"live2dCharacter":""}"#), None);
+        assert_eq!(parse_live2d_character("not json"), None);
+        assert_eq!(parse_live2d_character(r#"{"live2dCharacter": 42}"#), None);
+
+        assert_eq!(
+            encode_live2d_character("lop-demon-maid"),
+            serde_json::json!("lop-demon-maid")
+        );
+        assert_eq!(encode_live2d_character("seria"), serde_json::json!("seria"));
+
+        assert_eq!(
+            live2d_character(Some(r#"{"live2dCharacter":"lop-demon-maid"}"#)),
+            "lop-demon-maid"
+        );
+        assert_eq!(
+            live2d_character(Some(r#"{}"#)),
+            "seria",
+            "no saved character falls back to the default"
+        );
+        assert_eq!(live2d_character(None), "seria");
     }
 }

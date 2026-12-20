@@ -15,9 +15,10 @@ use gentle_core::live2d::{
     avatar_state_for_rpc_event, dev_server, dev_server_launch, dev_server_log_path,
     dev_server_state_path, encode_dev_server_state, encode_mirror_enabled,
     encode_open_window_on_start, idle_perform_body, mcp_add_argv, parse_dev_server_state,
-    parse_mirror_enabled, parse_open_window_on_start, parse_status, perform_body, perform_url,
-    pet_client_age_seconds, pet_url_on_port, should_autostart_dev_server,
-    should_open_avatar_window, state_body, state_url, status_url, studio_folder,
+    parse_live2d_character, parse_mirror_enabled, parse_open_window_on_start, parse_status,
+    perform_body, perform_url, pet_client_age_seconds, pet_url_on_port,
+    should_autostart_dev_server, should_open_avatar_window, state_body, state_url, status_url,
+    studio_folder,
 };
 use serde_json::Value;
 
@@ -402,6 +403,14 @@ pub fn set_mirror_enabled(enabled: bool) -> std::io::Result<()> {
 /// (`<app data dir>/settings.json`, default on).
 pub fn open_window_on_start() -> bool {
     settings_json().is_none_or(|text| parse_open_window_on_start(&text))
+}
+
+/// The persisted Live2D character id (or `"seria"` when none is saved).
+pub fn persisted_character() -> String {
+    settings_json()
+        .as_deref()
+        .and_then(parse_live2d_character)
+        .unwrap_or_else(|| CHARACTER_ID.to_string())
 }
 
 /// Saves the avatar-window toggle in the app's own settings file.
@@ -941,9 +950,9 @@ fn browser_command(url: &str) -> std::process::Command {
     }
 }
 
-/// Opens the studio's character-only view in the system browser.
-fn open_avatar_window() {
-    let url = pet_url_on_port(DEFAULT_PORT, CHARACTER_ID);
+/// Opens the studio's character-only view in the system browser for `character`.
+fn open_avatar_window(character: &str) {
+    let url = pet_url_on_port(DEFAULT_PORT, character);
     let result = browser_command(&url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -990,7 +999,8 @@ fn open_avatar_window_once(registered: bool) {
     {
         return;
     }
-    open_avatar_window();
+    let character = persisted_character();
+    open_avatar_window(&character);
 }
 
 /// Once per app process, off the startup path: if the integration is

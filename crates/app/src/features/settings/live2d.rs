@@ -13,9 +13,12 @@ use gpui_kit::*;
 
 use super::layout::{Tone, actions, note, row, section_described, setting, switch};
 use super::{SettingsEvent, SettingsView};
+use crate::features::settings::layout::stacked;
 use crate::features::setup::Words;
 use crate::features::setup::live2d::{self, DevServerStatus, Live2dStatus};
+use crate::features::waifu;
 use crate::shared::{language, ui};
+use gentle_core::live2d::CHARACTER_ID;
 
 /// Install output lines kept on screen.
 const LOG_KEEP: usize = 8;
@@ -36,6 +39,8 @@ pub(super) struct Live2d {
     /// Whether the studio's live canvas draws inside the app window (on by
     /// default when the studio is installed).
     native_character: bool,
+    /// The persisted Live2D character id shown in the selector.
+    character: String,
     task: Option<Task<()>>,
 }
 
@@ -48,6 +53,7 @@ impl SettingsView {
     pub(super) fn refresh_live2d(&mut self, cx: &mut Context<Self>) {
         self.live2d.mirror = live2d::mirror_enabled();
         self.live2d.open_window = live2d::open_window_on_start();
+        self.live2d.character = waifu::persisted_character();
         let studio_ready = self
             .live2d
             .status
@@ -166,6 +172,24 @@ impl SettingsView {
                 let message = format!(
                     "{} {error}",
                     language::text(cx, "settings.integrations.live2d.open_window_save_failed")
+                );
+                self.live2d.note = Some((message, false));
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_live2d_character(&mut self, character: &str, cx: &mut Context<Self>) {
+        match waifu::set_character(character) {
+            Ok(()) => {
+                self.live2d.character = character.to_string();
+                self.live2d.note = None;
+            }
+            Err(error) => {
+                self.live2d.character = waifu::persisted_character();
+                let message = format!(
+                    "{} {error}",
+                    language::text(cx, "settings.integrations.live2d.character_save_failed")
                 );
                 self.live2d.note = Some((message, false));
             }
@@ -378,6 +402,31 @@ impl SettingsView {
                     "live2d-native-character",
                     self.live2d.native_character,
                     cx.listener(|this, on: &bool, _, cx| this.set_live2d_native_character(*on, cx)),
+                ),
+            ))
+            .child(stacked(
+                language::text(cx, "settings.integrations.live2d.character"),
+                Some(language::text(cx, "settings.integrations.live2d.character_hint").into()),
+                ui::segmented(
+                    "live2d-character",
+                    &[
+                        language::text(cx, "settings.integrations.live2d.character_seria"),
+                        language::text(cx, "settings.integrations.live2d.character_lop_demon_maid"),
+                    ],
+                    if self.live2d.character == CHARACTER_ID {
+                        Some(0)
+                    } else if self.live2d.character == "lop-demon-maid" {
+                        Some(1)
+                    } else {
+                        None
+                    },
+                    cx.listener(|this, index: &usize, _, cx| {
+                        let character = match *index {
+                            0 => CHARACTER_ID.to_string(),
+                            _ => "lop-demon-maid".to_string(),
+                        };
+                        this.set_live2d_character(&character, cx);
+                    }),
                 ),
             ))
             .child(

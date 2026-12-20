@@ -32,7 +32,7 @@ pub const OPEN_WINDOW_SETTINGS_KEY: &str = "live2dOpenWindowOnStart";
 /// window (absent: on when the studio is installed, off otherwise).
 pub const NATIVE_CHARACTER_SETTINGS_KEY: &str = "live2dNativeCharacter";
 /// The character the avatar window opens with.
-pub const CHARACTER_ID: &str = "shuangxian";
+pub const CHARACTER_ID: &str = "seria";
 /// The pet view's background preset.
 pub const PET_BG_PRESET: &str = "cozy";
 /// How recently a pet-view client must have connected for its connection to
@@ -1263,18 +1263,18 @@ mod tests {
 
     #[test]
     fn the_pet_url_opens_the_character_view_without_the_studio_ui() {
-        assert_eq!(CHARACTER_ID, "shuangxian");
+        assert_eq!(CHARACTER_ID, "seria");
         assert_eq!(
             pet_url("http://127.0.0.1:5173", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             pet_url("http://127.0.0.1:5173/", CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             pet_url_on_port(DEFAULT_PORT, CHARACTER_ID),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             pet_url_on_port(5181, "seria"),
@@ -1382,7 +1382,7 @@ mod tests {
         );
         assert_eq!(
             studio_model_folder(&default.studio),
-            Path::new("/home/devel/Projects/langcore-live2d-studio/public/characters/shuangxian")
+            Path::new("/home/devel/Projects/langcore-live2d-studio/public/characters/seria")
         );
 
         let empty = waifu_paths(home, Some(Path::new("")));
@@ -1591,26 +1591,26 @@ mod tests {
     fn the_studio_character_url_uses_the_persisted_port_and_falls_back_to_the_pinned_one() {
         assert_eq!(
             studio_character_url(None),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             studio_character_url(Some("not json")),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             studio_character_url(Some(r#"{"pid":42,"port":0}"#)),
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy"
         );
         assert_eq!(
             studio_character_url(Some(r#"{"pid":42,"port":5181}"#)),
-            "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy"
+            "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy"
         );
     }
 
     #[test]
     fn the_character_source_prefers_the_studio_canvas_and_falls_back_to_the_frames() {
         let embedded = CharacterSource::Studio(
-            "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy".to_string(),
+            "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy".to_string(),
         );
         assert_eq!(
             character_source(Some("{}"), true, true, None),
@@ -1644,7 +1644,7 @@ mod tests {
         assert_eq!(
             character_source(Some("{}"), true, true, Some(r#"{"pid":42,"port":5181}"#)),
             CharacterSource::Studio(
-                "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy".to_string()
+                "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy".to_string()
             )
         );
     }

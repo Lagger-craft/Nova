@@ -31,12 +31,21 @@ S17 — Botón para compartir el monitor que el asistente pueda "ver", integrado
 S18 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-shell y no la app con interfaz propia" → al abrir la app debe verse la interfaz propia de Nova: `CharacterMainView` (personaje, chat del agente activo a la derecha, ajustes arriba a la derecha, isla inferior) en vez del chrome y los paneles del fork, y la ventana con identidad propia (`app_id` y `StartupWMClass` `dev.nova.gpui`) para no mezclarse con Gentle Shell en el dock.
 S19 — "Hay que ir viendo el personaje 3d ya que ya que esta el mcp de longa2d-live" → el personaje Live2D real (vía el MCP langcore-live2d) se ve dentro de la app nativa, no solo frames 2D.
 S20 — "Tambien hay que revisar que podemos usar para hablar con el asistente" → el usuario puede hablar con el asistente: micrófono con VAD/STT de entrada y TTS de salida.
+S22 — "entonces hagamoslo en el config.toml asi es exclusivo de la app y no depende de mi escritrio": las claves de API (LLM y TTS ElevenLabs) se configuran en `~/.config/nova/config.toml`, sin depender de variables de entorno del escritorio ni recompilar.
 S21 — "Hay que hacer alguna branch o carpeta en donde permita la descarga de la misma waifu y que quede instalado para que funcione al abrir el programa y ya el usuario si quiere la cambia mas adelante" → descarga automática de una waifu por defecto que queda instalada en la carpeta de datos de la app, funciona al abrir el programa, y el usuario puede cambiarla después desde ajustes.
+
+## Allowed edit surfaces
+
+crates/core/src/llm.rs
+crates/core/src/voice/elevenlabs.rs
+crates/app/src/features/voice/speech.rs
+docs/features.md
 
 ## Tasks
 
 | ID | Spec | Route | Commit |
 |----|------|-------|--------|
+| T16 | S22 | worker | c7555a62 — Claves de API en `~/.config/nova/config.toml`: los providers del LLM pueden declarar la clave inline y ElevenLabs la lee del mismo archivo; se migran las claves fuera de las variables de sesión.
 | T1 | S1-S6 | inline | — Auditar qué conservar de Gentle Shell (providers, Engram, historial, modelos, skills, MCP) y qué descartar (música, juegos) |
 | T2 | S7,S8 | inline | — Quitar música con IA y juegos internos (torre) del código y de las dependencias |
 | T3 | S9,S15,S16 | worker | — Rehacer UI/UX: personaje centrado dentro de la app, chat a la derecha, ajustes arriba a la derecha, barra de botones tipo isla inferior |
@@ -60,5 +69,6 @@ L3 — "Puedes verificar porque al abrir la app se abre con el fork de gentle-sh
 L5 — "Da error al compialrla por mi cuenta"
 L4 — Actualización del plan con referencias visuales (Image #1 y Image #2): personaje centrado en la app, chat a la derecha, botón de ajustes arriba a la derecha, fondo cambiante en tiempo real que se guarde, barra de botones tipo isla inferior (micrófono, subir imagen, mensaje, ajustes, compartir pantalla) y botón de compartir monitor para que el asistente pueda ver. Se agregan specs S15-S17 y tareas T3, T5, T9 actualizadas.
 L6 — "Hay que ir viendo el personaje 3d ya que ya que esta el mcp de longa2d-live. Tambien hay que revisar que podemos usar para hablar con el asistente. Hay que hacer alguna branch o carpeta en donde permita la descarga de la misma waifu y que quede instalado para que funcione al abrir el programa y ya el usuario si quiere la cambia mas adelante."
+L9 — "entonces hagamoslo en el config.toml asi es exclusivo de la app y no depende de mi escritrio" · "Podemos agregar el tts que es con elevanlabs Ya que tengo una api": las claves de API viven en `~/.config/nova/config.toml` (S22, T16).
 L8 — Verificación de S18: `app_id` seguía en `dev.gentle-shell.gpui` (la ventana se mezclaba con Gentle Shell en el dock). Corregido a `dev.nova.gpui` en `app/mod.rs`, `packaging/linux/nova.desktop` y `crates/app/src/platform/desktop_entry/launcher-v1.desktop` (StartupWMClass).
 L7 — Correcciones de la review nativa de T13 aplicadas y verificadas (fmt, clippy -D warnings, workspace tests, check-locales en verde) en 56bc58f0: guarda contra auto-copia, instalación atómica por staging + backup y URL de descarga HTTPS configurable. Fila de T14 documentada con su commit 7fdbcad4.

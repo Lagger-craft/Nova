@@ -171,7 +171,7 @@ mod tests {
         state_text_in,
     };
 
-    const PINNED_URL: &str = "http://127.0.0.1:5173/?mode=pet&character=shuangxian&bg=cozy";
+    const PINNED_URL: &str = "http://127.0.0.1:5173/?mode=pet&character=seria&bg=cozy";
 
     #[test]
     fn the_persisted_dev_server_state_in_the_data_dir_drives_the_embedded_url() {
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(
             gentle_core::live2d::character_source(Some("{}"), true, true, text.as_deref()),
             CharacterSource::Studio(
-                "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy".to_string()
+                "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy".to_string()
             ),
             "the state file the app persists names the port the studio serves on"
         );
@@ -237,7 +237,7 @@ mod tests {
             set_covered(false, cx);
             assert!(!surface.read(cx).is_covered());
 
-            let moved = "http://127.0.0.1:5181/?mode=pet&character=shuangxian&bg=cozy";
+            let moved = "http://127.0.0.1:5181/?mode=pet&character=seria&bg=cozy";
             assert!(apply_source(CharacterSource::Studio(moved.to_string()), cx));
             let moved_surface = cx
                 .global::<NativeCharacter>()

@@ -25,6 +25,8 @@ pub struct Recorder {
     recorder: String,
     out: PathBuf,
     limit: Duration,
+    /// Whether to mute the system source for other apps while recording.
+    mute_others: bool,
 }
 
 impl Recorder {
@@ -56,6 +58,10 @@ impl Recorder {
                 }
                 Err(_) => break,
             }
+        }
+        // Reactivate the system source for other apps once Nova's capture ends.
+        if self.mute_others {
+            let _ = mute_source(false);
         }
         if !self.out.is_file() {
             return Err(VoiceError::recording_incomplete(
@@ -186,30 +192,87 @@ pub fn capture_source() -> String {
 }
 
 /// Start a recording; call `Recorder::stop()` when the user releases the
-/// hotkey or the timeout fires.
-pub fn start_recording(out: &Path, max_seconds: Option<f32>) -> Result<Recorder, VoiceError> {
+/// hotkey or the timeout fires. When `mute_others` is true, the system
+/// source is muted for other apps (Discord, etc.) before capture starts and
+/// reactivated once it ends, so they don't hear what the user says to Nova.
+/// When `mic_hw_device` is set, capture goes straight to that hardware
+/// device (`arecord -D hw:X`) instead of the system source, so Nova keeps
+/// hearing the microphone while other apps are muted.
+pub fn start_recording(
+    out: &Path,
+    max_seconds: Option<f32>,
+    mute_others: bool,
+) -> Result<Recorder, VoiceError> {
     let config = config_from_env()?;
     let limit = max_seconds.unwrap_or(config.max_seconds);
+    let hw_device = config.mic_hw_device.as_deref();
+
+    // Mute the system source for other apps before we start capturing.
+    if mute_others {
+        mute_source(true)?;
+    }
+
     let source = capture_source();
-    let argv = recorder_argv(
-        out,
-        &source,
-        which("pw-record").is_some(),
-        which("arecord").is_some(),
-    )
+    let argv = match hw_device {
+        Some(hw) => {
+            let mut argv = vec!["arecord".to_owned()];
+            argv.extend([
+                "-D".to_owned(),
+                hw.to_owned(),
+                "-f".to_owned(),
+                "S16_LE".to_owned(),
+                "-r".to_owned(),
+                "16000".to_owned(),
+                "-q".to_owned(),
+                out.display().to_string(),
+            ]);
+            Some(argv)
+        }
+        None => recorder_argv(
+            out,
+            &source,
+            which("pw-record").is_some(),
+            which("arecord").is_some(),
+        ),
+    }
     .ok_or_else(VoiceError::no_recorder)?;
     let recorder = argv[0].clone();
     clear_previous_recording(out);
     let child = Command::new(&argv[0])
         .args(&argv[1..])
         .spawn()
-        .map_err(|err| VoiceError::recording_failed(&recorder, &err.to_string()))?;
+        .map_err(|err| {
+            // Unmute if we won't be recording after all.
+            let _ = mute_source(false);
+            VoiceError::recording_failed(&recorder, &err.to_string())
+        })?;
     Ok(Recorder {
         child,
         recorder,
         out: out.to_path_buf(),
         limit: Duration::from_secs_f32(limit.max(0.0)),
+        mute_others,
     })
+}
+
+/// Mute or unmute the default audio source with `pactl`, so other apps
+/// (Discord, etc.) don't hear what the user says to Nova while recording.
+/// Only relevant on Linux with PipeWire/PulseAudio.
+fn mute_source(mute: bool) -> Result<(), VoiceError> {
+    let value = if mute { "1" } else { "0" };
+    let output = Command::new("pactl")
+        .arg("set-source-mute")
+        .arg("@DEFAULT_SOURCE@")
+        .arg(value)
+        .output()
+        .map_err(|err| VoiceError::new(format!("pactl set-source-mute failed ({err})")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(VoiceError::new(format!(
+            "pactl set-source-mute {value} failed: {stderr}"
+        )));
+    }
+    Ok(())
 }
 
 /// Default stop callback: sleep for the whole cap, then return false (the
@@ -223,8 +286,9 @@ pub fn record_to_wav(
     out: &Path,
     max_seconds: Option<f32>,
     stop: impl Fn(Duration) -> bool,
+    mute_others: bool,
 ) -> Result<PathBuf, VoiceError> {
-    let recorder = start_recording(out, max_seconds)?;
+    let recorder = start_recording(out, max_seconds, mute_others)?;
     let _ = stop(recorder.limit());
     recorder.stop()
 }
@@ -326,7 +390,7 @@ pub fn record_and_transcribe(out: &Path, max_seconds: Option<f32>) -> Result<Str
     if !config.enabled {
         return Ok(String::new());
     }
-    let wav = record_to_wav(out, max_seconds, wait_for_limit)?;
+    let wav = record_to_wav(out, max_seconds, wait_for_limit, config.mute_others)?;
     if let Some(_url) = &config.stt_api_url {
         transcribe_api(&wav)
     } else {

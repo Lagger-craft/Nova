@@ -29,6 +29,16 @@ pub const ENV_KOKORO_VOICE: &str = "NOVA_KOKORO_VOICE";
 pub const ENV_KOKORO_LANG: &str = "NOVA_KOKORO_LANG";
 pub const ENV_MAX_SECONDS: &str = "NOVA_VOICE_MAX_SECONDS";
 pub const ENV_MIC_DEVICE: &str = "NOVA_MIC_DEVICE";
+/// Cuando es `1` (o `true`), Nova menea el source de audio del sistema
+/// (pactl set-source-mute @DEFAULT_SOURCE@ 1) al empezar a grabar y lo
+/// reactiva al terminar, para que otras apps (Discord, etc.) no oigan lo
+/// que se le dice a Nova. Solo aplica en Linux con PipeWire/PulseAudio.
+/// Está desactivado por defecto.
+pub const ENV_MUTE_OTHERS: &str = "NOVA_MUTE_OTHER_APPS";
+/// Dispositivo de hardware directo para capturar (p.. `hw:0`), usado por el
+/// grabador mientras el source del sistema está muteado para los demás.
+/// Cuando no se configura, se usa el source del sistema como hoy.
+pub const ENV_MIC_HW_DEVICE: &str = "NOVA_MIC_HW_DEVICE";
 /// Opcional: URL de API remota para STT (evita carga local de voxtype).
 /// Si se configura, se usa en lugar de voxtype local.
 pub const ENV_STT_API_URL: &str = "NOVA_STT_API_URL";
@@ -599,6 +609,10 @@ pub struct VoiceConfig {
     pub max_seconds: f32,
     /// Opcional: URL de API remota para STT (evita carga local de voxtype).
     pub stt_api_url: Option<String>,
+    /// Cuando true, Nova menea el source del sistema para las otras apps mientras graba.
+    pub mute_others: bool,
+    /// Dispositivo de hardware directo para capturar (p. `hw:0`), opcional.
+    pub mic_hw_device: Option<String>,
 }
 
 /// Pure resolver: `getenv` abstracts the environment so every precedence and
@@ -633,6 +647,13 @@ pub fn resolve_config(
         _ => DEFAULT_MAX_SECONDS,
     };
     let stt_api_url = non_empty(getenv(ENV_STT_API_URL));
+    let mute_others = getenv(ENV_MUTE_OTHERS)
+        .map(|value| {
+            let trimmed = value.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    let mic_hw_device = non_empty(getenv(ENV_MIC_HW_DEVICE));
 
     Ok(VoiceConfig {
         enabled,
@@ -641,6 +662,8 @@ pub fn resolve_config(
         lang,
         max_seconds,
         stt_api_url,
+        mute_others,
+        mic_hw_device,
     })
 }
 

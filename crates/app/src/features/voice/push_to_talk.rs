@@ -298,7 +298,18 @@ impl Voice {
                 super::set_recording(true);
                 super::speech::cancel_for_recording();
                 let target = snapshot_target();
-                match stt::start_recording(&wav_path(), None) {
+                let config = match config_from_env() {
+                    Ok(config) => config,
+                    Err(err) => {
+                        eprintln!("nova: voice configuration invalid ({err}); dropping press");
+                        super::set_recording(false);
+                        self.machine.start_failed();
+                        waifu::set_listening(false);
+                        crate::features::setup::live2d::mirror_listening(false);
+                        return;
+                    }
+                };
+                match stt::start_recording(&wav_path(), None, config.mute_others) {
                     Ok(started) => {
                         self.recorder = Some(started);
                         self.target = target;
@@ -537,8 +548,10 @@ fn vad_loop() {
             continue;
         }
         // Record a short 2-second segment for VAD analysis.
+        // VAD is continuous listening — don't mute other apps here; only
+        // push-to-talk recording mutes others.
         let stop_after_2s = |_elapsed: Duration| false;
-        match stt::record_to_wav(&wav_path(), None, stop_after_2s) {
+        match stt::record_to_wav(&wav_path(), None, stop_after_2s, false) {
             Ok(wav) => match vad_wav(&wav, VAD_DEFAULT_THRESHOLD) {
                 Ok(has_voice) => {
                     VOICE_DETECTED.store(has_voice, Ordering::Release);

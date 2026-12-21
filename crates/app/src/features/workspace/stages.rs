@@ -1631,6 +1631,8 @@ mod tests {
                     overlay: None,
                     floating_terminal: None,
                     web_shown: Default::default(),
+                    character_page_ready: false,
+                    character_wallpaper: None,
                     sidebar: None,
                     sidebar_cwd: None,
                     sidebar_memory_active: false,

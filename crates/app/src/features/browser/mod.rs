@@ -116,10 +116,14 @@ type Popups = async_channel::Sender<String>;
 /// Where Esc a page didn't use goes ([`ESCAPE_SCRIPT`]): its card.
 type Escapes = async_channel::Sender<()>;
 
+/// Where any other `window.ipc.postMessage` body a page posts goes.
+type Messages = async_channel::Sender<String>;
+
 /// What a page tells its browser card, when the card listens.
 struct Relays {
     popups: Option<Popups>,
     escapes: Option<Escapes>,
+    messages: Option<Messages>,
 }
 
 /// Host input only. Never exposed to `relay`, `isolate` or page automation.
@@ -198,28 +202,36 @@ const ESCAPE_MESSAGE: &str = "gentle:escape";
 
 /// `builder` handing `relays` what the page asks for: new-window requests,
 /// instead of opening a window (a sandbox's own rule, set after, still
-/// denies them), and Esc the page didn't use. Any page could post that
-/// message itself; all it can do is restore its own card.
-fn relay<'a>(builder: wry::WebViewBuilder<'a>, relays: Relays) -> wry::WebViewBuilder<'a> {
-    let builder = match relays.popups {
-        Some(popups) => builder.with_new_window_req_handler(move |url, _| {
+/// denies them), Esc the page didn't use, and any other IPC message. Any page
+/// could post those messages itself; all they can do is restore its own card
+/// or reach the surface that opted into them.
+fn relay<'a>(mut builder: wry::WebViewBuilder<'a>, relays: Relays) -> wry::WebViewBuilder<'a> {
+    if let Some(popups) = relays.popups {
+        builder = builder.with_new_window_req_handler(move |url, _| {
             if url.starts_with("http://") || url.starts_with("https://") {
                 let _ = popups.try_send(url);
             }
             wry::NewWindowResponse::Deny
-        }),
-        None => builder,
-    };
-    match relays.escapes {
-        Some(escapes) => builder
-            .with_initialization_script(ESCAPE_SCRIPT)
-            .with_ipc_handler(move |request| {
-                if request.body() == ESCAPE_MESSAGE {
+        });
+    }
+    if relays.escapes.is_some() {
+        builder = builder.with_initialization_script(ESCAPE_SCRIPT);
+    }
+    if relays.escapes.is_some() || relays.messages.is_some() {
+        let escapes = relays.escapes;
+        let messages = relays.messages;
+        builder = builder.with_ipc_handler(move |request| {
+            let body = request.into_body();
+            if body == ESCAPE_MESSAGE {
+                if let Some(escapes) = &escapes {
                     let _ = escapes.try_send(());
                 }
-            }),
-        None => builder,
+            } else if let Some(messages) = &messages {
+                let _ = messages.try_send(body);
+            }
+        });
     }
+    builder
 }
 
 /// `builder` locked down for `sandbox` (see [`Sandbox`]).

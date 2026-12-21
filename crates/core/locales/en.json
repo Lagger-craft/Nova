@@ -1007,6 +1007,7 @@
   "session.chat.title": "Chat",
   "session.chat.empty": "No messages yet. Start by typing below.",
   "session.chat.placeholder": "Write a message…",
+  "session.character.background_pick": "Choose background…",
   "session.island.mic": "Microphone",
   "session.island.mic_listening": "Listening…",
   "session.island.image": "Upload image",

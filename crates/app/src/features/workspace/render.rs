@@ -1,8 +1,10 @@
 //! `Render` for the workspace window.
 
 use super::*;
+use crate::shared::backdrop::custom;
 use crate::shared::button::ActionButton;
 use crate::shared::language;
+use base64::Engine as _;
 
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
@@ -212,6 +214,84 @@ impl Workspace {
             Side::Files => self.files_sidebar_motion.revision,
         });
     }
+
+    /// Applies what the embedded character page asked for since the last
+    /// frame: its ready flag, and a pending background menu request.
+    fn take_character_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (ready, menu) = if cx.has_global::<crate::features::waifu::CharacterRequests>() {
+            let requests = cx.global_mut::<crate::features::waifu::CharacterRequests>();
+            (std::mem::take(&mut requests.ready), requests.menu.take())
+        } else {
+            (false, None)
+        };
+        if ready {
+            // A reloaded page starts with no wallpaper: paint it again.
+            self.character_page_ready = true;
+            self.character_wallpaper = None;
+        }
+        let Some(page) = menu else {
+            return;
+        };
+        // The page reports page-relative coordinates: the menu opens where
+        // the pointer was inside the placed surface.
+        let Some(origin) = crate::features::waifu::character_surface(cx)
+            .and_then(|surface| surface.read(cx).bounds())
+            .map(|bounds| bounds.origin)
+        else {
+            return;
+        };
+        self.open_character_background_menu(
+            point(origin.x + page.x, origin.y + page.y),
+            window,
+            cx,
+        );
+    }
+
+    /// Paints the person's background behind the embedded character page
+    /// when the page is ready and the choice changed since it last painted.
+    fn sync_character_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if !self.character_page_ready {
+            return;
+        }
+        // Behind the page a video has nowhere to play, so it paints nothing
+        // (the character pane ignores one too).
+        let current = custom::custom(cx)
+            .filter(|custom| !custom.is_video())
+            .map(|custom| custom.path.clone());
+        if self.character_wallpaper.as_ref() == Some(&current) {
+            return;
+        }
+        let Some(surface) = crate::features::waifu::character_surface(cx) else {
+            return;
+        };
+        let script = format!(
+            "window.__novaSetWallpaper({})",
+            current
+                .as_deref()
+                .and_then(wallpaper_data_url)
+                .unwrap_or_else(|| "null".to_owned())
+        );
+        let pushed = surface.read(cx).evaluate_with(&script, |_| {});
+        // Record it only once a live view took it: a page built later gets
+        // it on the frame after it reports ready.
+        if pushed {
+            self.character_wallpaper = Some(current);
+        }
+    }
+}
+
+/// `"data:image/<mime>;base64,<bytes>"`, quoted for JavaScript, of the
+/// picture at `path`; `None` when it isn't one the app reads.
+fn wallpaper_data_url(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = if extension == "jpg" {
+        "jpeg".to_owned()
+    } else {
+        extension
+    };
+    let image = custom::picture(path)?;
+    let bytes = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+    Some(format!("\"data:image/{mime};base64,{bytes}\""))
 }
 
 impl Render for Workspace {
@@ -220,6 +300,10 @@ impl Render for Workspace {
         // Tabs opened since the last frame get their opening stamp.
         self.sync_tab_stamps();
         self.expire_tab_anchor();
+        // What the embedded character page asked for since the last frame:
+        // its ready flag and any right-click menu request.
+        self.take_character_requests(window, cx);
+        self.sync_character_wallpaper(cx);
         // Follow keyboard focus into panes (a terminal focused by its own click).
         let inside = self.tab().and_then(|tab| {
             // The native page can own the keyboard while GPUI remembers the previous handle.

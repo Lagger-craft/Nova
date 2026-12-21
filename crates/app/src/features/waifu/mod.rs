@@ -33,6 +33,7 @@ use gentle_core::waifu::{
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
 
+use crate::features::browser::WebSurface;
 use crate::shared::{themes, ui};
 
 pub mod install;
@@ -138,6 +139,32 @@ pub fn set_character(character: &str) -> std::io::Result<()> {
 /// a native web view above GPUI, so it hides while covered.
 pub(crate) fn set_native_covered(covered: bool, cx: &mut App) {
     native::set_covered(covered, cx);
+}
+
+/// Requests the embedded character page sent Nova: it finished loading, and
+/// the right-click that should open the background menu (in page pixels).
+#[derive(Clone, Debug, Default)]
+pub struct CharacterRequests {
+    /// The page is ready and its script listens.
+    pub ready: bool,
+    /// Where the page last asked for the background menu, if anywhere.
+    pub menu: Option<Point<Pixels>>,
+}
+
+impl Global for CharacterRequests {}
+
+/// The embedded studio canvas, while the character is showing the studio page.
+pub fn character_surface(cx: &App) -> Option<Entity<WebSurface>> {
+    let character = cx.try_global::<native::NativeCharacter>()?;
+    if !matches!(character.source, CharacterSource::Studio(_)) {
+        return None;
+    }
+    let surface = character.surface.as_ref()?;
+    surface
+        .read(cx)
+        .failure()
+        .is_none()
+        .then(|| surface.clone())
 }
 
 /// Whether the user chose to show the overlay; on until settings say otherwise.
@@ -981,17 +1008,13 @@ impl Render for CharacterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // S19/T14: the studio's real Live2D canvas embedded in the window while
         // it answers; the 2D frames below stay as the fallback.
-        if let Some(character) = cx.try_global::<native::NativeCharacter>()
-            && matches!(character.source, CharacterSource::Studio(_))
-            && let Some(surface) = &character.surface
-            && surface.read(cx).failure().is_none()
-        {
+        if let Some(surface) = character_surface(cx) {
             return div()
                 .size_full()
                 .relative()
                 .overflow_hidden()
                 .rounded(px(18.))
-                .child(surface.clone())
+                .child(surface)
                 .into_any_element();
         }
         self.frames.refresh_if_needed();

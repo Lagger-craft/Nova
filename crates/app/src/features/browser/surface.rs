@@ -79,6 +79,11 @@ pub struct WebSurface {
     popups: Option<(super::Popups, Task<()>)>,
     /// Where Esc the page didn't use goes; see [`Self::relay_escape`].
     escapes: Option<super::Escapes>,
+    /// Where any other IPC message the page posts goes; see
+    /// [`Self::relay_messages`].
+    messages: Option<super::Messages>,
+    /// The bounds the native view was last placed at, in window coordinates.
+    bounds: Option<Bounds<Pixels>>,
     #[cfg(target_os = "macos")]
     pub(super) pane_leader: super::PaneLeaderSlot,
 }
@@ -105,6 +110,8 @@ impl WebSurface {
             _window_moves: None,
             popups: None,
             escapes: None,
+            messages: None,
+            bounds: None,
             #[cfg(target_os = "macos")]
             pane_leader: Default::default(),
         }
@@ -131,6 +138,17 @@ impl WebSurface {
     /// app otherwise. Takes effect on the next native view.
     pub fn relay_escape(&mut self, escapes: super::Escapes) {
         self.escapes = Some(escapes);
+    }
+
+    /// Send every other `window.ipc.postMessage` body the page posts to
+    /// `messages`. Takes effect on the next native view.
+    pub fn relay_messages(&mut self, messages: super::Messages) {
+        self.messages = Some(messages);
+    }
+
+    /// Where this surface was last placed, in window coordinates.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds
     }
 
     /// Bind (or rebind) the page's pane leader: the live native view, if
@@ -321,6 +339,7 @@ impl WebSurface {
     /// WebView2 pumps the thread's messages while it starts and GPUI's window
     /// procedure would re-enter a borrowed window and abort the app.
     fn place(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.bounds = Some(bounds);
         if self.failed.is_some() || self.creating || self.hidden {
             return;
         }
@@ -362,6 +381,7 @@ impl WebSurface {
         let relays = super::Relays {
             popups: self.popups.as_ref().map(|(tx, _)| tx.clone()),
             escapes: self.escapes.clone(),
+            messages: self.messages.clone(),
         };
         let background = page_background();
         let handle = window.window_handle();

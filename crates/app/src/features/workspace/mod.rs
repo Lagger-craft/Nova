@@ -547,6 +547,11 @@ pub struct Workspace {
     /// Agent panes last told their web views may show (see
     /// `sync_web_views`).
     web_shown: std::collections::HashSet<PaneId>,
+    /// The embedded character page said it is ready for its wallpaper.
+    character_page_ready: bool,
+    /// The picture last pushed into the character page (`None` when no
+    /// background was painted), or `None` before the first push.
+    character_wallpaper: Option<Option<PathBuf>>,
     sidebar: Option<Entity<FileTreeView>>,
     /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
     /// last followed (see `sync_sidebar_cwd`).
@@ -789,6 +794,8 @@ impl Workspace {
             overlay: None,
             floating_terminal: None,
             web_shown: Default::default(),
+            character_page_ready: false,
+            character_wallpaper: None,
             sidebar: None,
             sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,

@@ -4,6 +4,7 @@
 
 use super::tab_panel::{MultiTabMenu, TabMenu, keyed_menu_item};
 use super::*;
+use crate::shared::backdrop::custom::{self, CustomBackground};
 use crate::shared::language;
 
 /// A context menu built and positioned by the workspace. Kept here instead
@@ -156,6 +157,72 @@ impl Workspace {
             window,
             cx,
         );
+    }
+
+    /// Right-click over the embedded character page opens this menu where
+    /// the pointer was inside the page.
+    pub(super) fn open_character_background_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        self.open_owned_menu(
+            "character-background-menu",
+            position,
+            move |menu, _, cx| {
+                menu.item(
+                    PopupMenuItem::new(language::text(cx, "session.character.background_pick"))
+                        .icon(Icon::new(IconName::Image))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.close_menu(window, cx);
+                                this.pick_character_background(cx);
+                            });
+                        }),
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Ask for an image to show behind the character and apply it hot,
+    /// keeping the options of the background it replaces.
+    fn pick_character_background(&mut self, cx: &mut Context<Self>) {
+        let prompt = language::text(cx, "settings.appearance.theme.background_prompt_image");
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            // The dialog already asks for an image: anything else is ignored.
+            if !custom::is_media(&path) || crate::platform::video::is_video(&path) {
+                return;
+            }
+            let _ = this.update(cx, |_, cx| {
+                let next = match custom::custom(cx) {
+                    Some(current) => CustomBackground {
+                        path,
+                        ..current.clone()
+                    },
+                    None => CustomBackground::for_file(path),
+                };
+                // Saves it and redraws every window, which repaints the
+                // character page's wallpaper (see `sync_character_wallpaper`).
+                custom::set_custom(Some(next), true, cx);
+            });
+        })
+        .detach();
     }
 
     /// Right-click on a workspace chip, header or row opens this menu.

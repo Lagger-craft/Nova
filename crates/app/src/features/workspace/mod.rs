@@ -31,7 +31,9 @@ use crate::features::palette::{
 use crate::features::profiles::{ModelChoice, ProfilesEvent, ProfilesView};
 use crate::features::providers::{ProvidersEvent, ProvidersView};
 use crate::features::review::{ReviewEvent, ReviewView};
-use crate::features::session::{AgentsTab, ForkEvent, ForkView, SessionEvent, SessionView};
+use crate::features::session::{
+    AgentsTab, CharacterMainView, ForkEvent, ForkView, SessionEvent, SessionView,
+};
 use crate::features::sessions::{OpenTab, SessionsEvent, SessionsView};
 use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::usage::{UsageEvent, UsageView};
@@ -552,6 +554,9 @@ pub struct Workspace {
     /// The picture last pushed into the character page (`None` when no
     /// background was painted), or `None` before the first push.
     character_wallpaper: Option<Option<PathBuf>>,
+    /// The character pane, created the first time it is drawn and then
+    /// reused, so its wallpaper cache and state persist across frames.
+    character_main: Option<Entity<CharacterMainView>>,
     sidebar: Option<Entity<FileTreeView>>,
     /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
     /// last followed (see `sync_sidebar_cwd`).
@@ -796,6 +801,7 @@ impl Workspace {
             web_shown: Default::default(),
             character_page_ready: false,
             character_wallpaper: None,
+            character_main: None,
             sidebar: None,
             sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,

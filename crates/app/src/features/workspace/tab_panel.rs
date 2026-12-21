@@ -1430,6 +1430,7 @@ pub(super) mod tests {
                         web_shown: Default::default(),
                         character_page_ready: false,
                         character_wallpaper: None,
+                        character_main: None,
                         sidebar: None,
                         sidebar_cwd: None,
                         sidebar_memory_active: false,

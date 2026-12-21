@@ -1037,7 +1037,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    pub(super) fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_body(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab() {
             Some(tab) => match tab.built_tree() {
                 Some(tree) => {
@@ -1052,7 +1052,19 @@ impl Workspace {
             },
             // No workspace yet: the explorer chooses the first one.
             // Sin workspace ni pestaña: mostrar el personaje integrado en la app (S9, S15).
-            _ => cx.new(CharacterMainView::new).into_any_element(),
+            _ => {
+                // One entity for the whole workspace: rebuilding it every
+                // frame would drop its wallpaper cache and its state.
+                let view = match &self.character_main {
+                    Some(view) => view.clone(),
+                    None => {
+                        let view = cx.new(CharacterMainView::new);
+                        self.character_main = Some(view.clone());
+                        view
+                    }
+                };
+                view.into_any_element()
+            }
         }
     }
 }
@@ -1253,6 +1265,7 @@ pub(super) mod tests {
                         web_shown: Default::default(),
                         character_page_ready: false,
                         character_wallpaper: None,
+                        character_main: None,
                         sidebar: None,
                         sidebar_cwd: None,
                         sidebar_memory_active: false,
@@ -2067,6 +2080,7 @@ pub(super) mod tests {
                             web_shown: Default::default(),
                             character_page_ready: false,
                             character_wallpaper: None,
+                            character_main: None,
                             sidebar: Some(tree),
                             sidebar_cwd: None,
                             sidebar_memory_active: false,

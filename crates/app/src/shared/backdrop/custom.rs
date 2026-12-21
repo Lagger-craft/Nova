@@ -15,6 +15,7 @@
 //! effects make way.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gentle_core::backdrop_layout::MAX_PARALLAX;
 use gpui_kit::{App, Global};
@@ -165,6 +166,14 @@ impl Global for Effective {}
 /// The custom background, if the person chose one.
 pub fn custom(cx: &App) -> Option<&CustomBackground> {
     cx.try_global::<CustomChoice>()?.custom.as_ref()
+}
+
+/// The custom background's still picture, read from disk. `None` when no
+/// custom background is set or it is a video: views that cannot play video
+/// (like the in-app character pane) simply stay on their own background.
+pub fn picture(path: &Path) -> Option<Arc<gpui_kit::Image>> {
+    let (image, _) = model::picture_at(path)?;
+    Some(image)
 }
 
 /// The active theme's backdrop with the custom background over it.
@@ -322,11 +331,36 @@ mod tests {
     use gpui_kit::Image;
     use std::sync::Arc;
 
-    fn picture() -> Picture {
+    fn sample_picture() -> Picture {
         (
             Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, vec![1, 2, 3])),
             Some((40., 30.)),
         )
+    }
+
+    // A 1×1 transparent PNG, small enough to paste.
+    const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    #[test]
+    fn picture_reads_an_image_file_from_disk() {
+        let dir = std::env::temp_dir().join(format!("nova-custom-picture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("room.png");
+        use base64::Engine as _;
+        std::fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode(TINY_PNG)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(picture(&png).is_some());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn picture_of_a_missing_file_is_none() {
+        assert!(picture(Path::new("/nonexistent/nova/room.png")).is_none());
     }
 
     fn theme() -> Backdrop {
@@ -375,7 +409,7 @@ mod tests {
             parallax: 0.03,
             ..CustomBackground::for_file("/me/photo.png".into())
         };
-        let picture = picture();
+        let picture = sample_picture();
         let shown = over(Some(&theme), Some(&custom), Some(&picture)).unwrap();
         assert!(Arc::ptr_eq(shown.image.as_ref().unwrap(), &picture.0));
         assert_eq!(shown.image_size, Some((40., 30.)));
@@ -413,7 +447,7 @@ mod tests {
         };
         assert!(custom.is_video());
         // A picture read for some earlier choice never shows under a video.
-        let shown = over(Some(&theme()), Some(&custom), Some(&picture())).unwrap();
+        let shown = over(Some(&theme()), Some(&custom), Some(&sample_picture())).unwrap();
         assert_eq!(shown.image, None);
         assert_eq!(
             shown.video,
@@ -428,7 +462,7 @@ mod tests {
     #[test]
     fn a_theme_without_a_backdrop_gets_just_the_custom_media() {
         let custom = CustomBackground::for_file("/me/photo.jpg".into());
-        let shown = over(None, Some(&custom), Some(&picture())).unwrap();
+        let shown = over(None, Some(&custom), Some(&sample_picture())).unwrap();
         assert!(shown.image.is_some());
         assert_eq!((shown.scene, shown.sky.len()), (None, 0));
         assert_eq!(shown.dim, custom.dim);

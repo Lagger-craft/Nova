@@ -445,11 +445,66 @@ struct Player {
     exchange: Exchange,
 }
 
+/// Every audio file under `dir`, sorted by name (and path for a tie) so a
+/// query's pick is stable across runs: the folder itself and its subfolders,
+/// never a hidden one (Syncthing's `.stfolder`, thumbnails). A folder that
+/// cannot be read is an empty scan: the tool falls back to the online search.
+fn scan_local(dir: &Path) -> Vec<music::LocalTrack> {
+    let mut tracks = Vec::new();
+    collect_local(dir, &mut tracks);
+    tracks.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    tracks
+}
+
+/// One directory level of [`scan_local`]: the audio files it holds, plus
+/// every non-hidden subfolder below it. Symlinked directories are not
+/// followed (`file_type` does not resolve them), so a loop cannot spin here.
+fn collect_local(dir: &Path, tracks: &mut Vec<music::LocalTrack>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_local(&entry.path(), tracks);
+        } else if music::is_audio_file(&name) {
+            tracks.push(music::LocalTrack {
+                path: entry.path(),
+                name,
+            });
+        }
+    }
+}
+
+/// The seed for a pick over the whole folder: the clock, injected so the
+/// rule in `core` stays testable without any randomness of its own.
+fn pick_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or_default()
+}
+
 /// The music tools' state: the socket of the one shared player, the configured
 /// playlist, the programs they need and the persistent history file.
 struct Music {
     socket: PathBuf,
     playlist: Option<String>,
+    /// The folder `play_music` reads first; `None` (the test fixtures) means
+    /// no local search at all.
+    local_dir: Option<PathBuf>,
     player: Option<PathBuf>,
     downloader: Option<PathBuf>,
     io: Player,
@@ -476,6 +531,7 @@ impl Music {
         Self {
             socket: music::socket_path(&runtime_dir()),
             playlist: music::playlist_from_env(),
+            local_dir: Some(music::local_dir()),
             player: player_binary(),
             downloader: downloader_binary(),
             io: Player {
@@ -518,11 +574,30 @@ impl Music {
         let Some(query) = query else {
             return music::missing_query();
         };
+        // The local folder first: a track it names plays from disk and needs
+        // no downloader at all.
+        if let Some(track) = self.local_track(&query) {
+            let media = track.path.display().to_string();
+            return self.play(&media, &format!("«{}»", track.name), &query);
+        }
         if self.downloader.is_none() {
             self.record(&query, None, music_history::Outcome::Failed);
             return music::downloader_missing();
         }
         self.play(&music::search_media(&query), &format!("«{query}»"), &query)
+    }
+
+    /// The local track this query plays, when the configured folder has one:
+    /// every word of the query in a file's name, or — for a query that names
+    /// no track at all ("mi música") — a pick over the folder. `None` keeps
+    /// the online search: a missing or empty folder changes nothing.
+    fn local_track(&self, query: &str) -> Option<music::LocalTrack> {
+        let folder = self.local_dir.as_deref()?;
+        let tracks = scan_local(folder);
+        match music::local_lookup(query, &tracks, pick_seed()) {
+            music::LocalLookup::Match(index) => tracks.into_iter().nth(index),
+            music::LocalLookup::NoMatch => None,
+        }
     }
 
     fn play_playlist(&self) -> String {
@@ -2201,6 +2276,7 @@ mod tests {
         let music = Music {
             socket: PathBuf::from(SOCKET),
             playlist: playlist.map(str::to_owned),
+            local_dir: None,
             player: player.then(|| PathBuf::from("/usr/bin/mpv")),
             downloader: downloader.then(|| PathBuf::from("/home/quien/.local/bin/yt-dlp")),
             io: Player { spawn, exchange },
@@ -2521,6 +2597,99 @@ mod tests {
         );
         assert!(spawns.borrow().is_empty());
         assert!(requests.borrow().is_empty());
+    }
+
+    /// A folder with the audio files the local lookup tests pretend to find.
+    fn local_folder(names: &[&str]) -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        for name in names {
+            std::fs::write(folder.path().join(name), b"").unwrap();
+        }
+        folder
+    }
+
+    #[test]
+    fn a_local_match_plays_the_file_without_the_downloader() {
+        const FILE: &str = "3AM - ALBA (Video Oficial) [cm-ezE4URyg].opus";
+        let folder = local_folder(&[FILE]);
+        // No downloader at all: a local file must not need one.
+        let (mut music, _, spawns) = music_with(
+            None,
+            true,
+            false,
+            vec![
+                Err(ExchangeError::Dead("gone".into())),
+                Ok(Answer::Done(Some(serde_json::json!(FILE)))),
+            ],
+        );
+        music.local_dir = Some(folder.path().to_path_buf());
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "3AM ALBA" }),
+        );
+        assert_eq!(answer, music::started(FILE));
+        assert_eq!(
+            *spawns.borrow(),
+            vec![folder.path().join(FILE).display().to_string()]
+        );
+    }
+
+    #[test]
+    fn a_query_the_folder_does_not_have_still_needs_the_downloader() {
+        let folder = local_folder(&["3AM - ALBA.opus"]);
+        let (mut music, _, spawns) = music_with(None, true, false, Vec::new());
+        music.local_dir = Some(folder.path().to_path_buf());
+        assert_eq!(
+            tools_with(music).run(
+                music::TOOL_PLAY_MUSIC,
+                &serde_json::json!({ "query": "lofi hip hop" })
+            ),
+            music::downloader_missing()
+        );
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_query_without_track_words_shuffles_the_local_folder() {
+        let folder = local_folder(&["a.opus", "b.opus"]);
+        let (mut music, _, spawns) = music_with(
+            None,
+            true,
+            false,
+            vec![
+                Err(ExchangeError::Dead("gone".into())),
+                Ok(Answer::Done(Some(serde_json::json!("a.opus")))),
+            ],
+        );
+        music.local_dir = Some(folder.path().to_path_buf());
+        let answer = tools_with(music).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "mi música" }),
+        );
+        assert!(answer.starts_with("Música: "), "{answer}");
+        let spawns = spawns.borrow();
+        assert_eq!(spawns.len(), 1);
+        let name = std::path::Path::new(&spawns[0])
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(name == "a.opus" || name == "b.opus", "{name}");
+    }
+
+    #[test]
+    fn the_local_scan_keeps_audio_and_skips_hidden_folders() {
+        let folder = local_folder(&["a.opus", "cover.png", "nota.txt"]);
+        let hidden = folder.path().join(".stfolder");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::write(hidden.join("hidden.opus"), b"").unwrap();
+        let album = folder.path().join("álbum");
+        std::fs::create_dir(&album).unwrap();
+        std::fs::write(album.join("b.mp3"), b"").unwrap();
+
+        let tracks = scan_local(folder.path());
+        let names: Vec<&str> = tracks.iter().map(|track| track.name.as_str()).collect();
+        assert_eq!(names, vec!["a.opus", "b.mp3"]);
     }
 
     #[test]
@@ -3372,6 +3541,7 @@ mod tests {
         let music = Music {
             socket: music::socket_path(dir.path()),
             playlist: None,
+            local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
             io: Player {
@@ -3439,6 +3609,7 @@ mod tests {
         let music = Music {
             socket: music::socket_path(dir.path()),
             playlist: music::resolve_playlist(|_| None),
+            local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
             io: Player {
@@ -3532,6 +3703,7 @@ mod tests {
         let music = Music {
             socket: music::socket_path(dir.path()),
             playlist: music::playlist_from_env(),
+            local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
             io: Player {

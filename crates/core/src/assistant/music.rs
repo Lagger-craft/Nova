@@ -31,6 +31,19 @@ pub const ENV_MUSIC_VOLUME: &str = "NOVA_MUSIC_VOLUME";
 /// Where the music starts: the user wants it at 55 % instead of mpv's own
 /// 100 %. `music_volume` still moves it afterwards.
 pub const DEFAULT_VOLUME: f64 = 55.0;
+/// The local folder `play_music` reads first: `NOVA_MUSIC_LOCAL_DIR` when it
+/// names one, [`DEFAULT_LOCAL_DIR`] otherwise.
+pub const ENV_MUSIC_LOCAL_DIR: &str = "NOVA_MUSIC_LOCAL_DIR";
+/// The local music folder this build ships configured: the user's own library
+/// on disk. Overridden by [`ENV_MUSIC_LOCAL_DIR`]; on a machine where the path
+/// does not exist the local scan finds nothing and the tool behaves exactly
+/// as it always did (the online search).
+pub const DEFAULT_LOCAL_DIR: &str = "/mnt/externo/music";
+/// The extensions the local scan keeps: what mpv plays from disk. `webm` and
+/// `mkv` are there because that is what yt-dlp downloads audio into.
+pub const AUDIO_EXTENSIONS: [&str; 10] = [
+    "mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "wma", "webm", "mkv",
+];
 /// The player the music tools drive.
 pub const PLAYER_PROGRAM: &str = "mpv";
 /// What resolves a search into a stream: mpv's own yt-dlp hook runs it.
@@ -87,8 +100,10 @@ pub fn tool_specs() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": TOOL_PLAY_MUSIC,
-                "description": "Pone música: busca el texto en YouTube y la reproduce con mpv. \
-                                Devuelve el título (o avisa de que todavía no lo confirma).",
+                "description": "Pone música: primero busca el texto entre los archivos de música \
+                                local del usuario y, si no hay coincidencia, lo busca en YouTube. \
+                                La reproduce con mpv. Devuelve el título (o avisa de que todavía no \
+                                lo confirma).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -537,6 +552,239 @@ pub fn player_available(find: impl Fn(&str) -> Option<PathBuf>) -> bool {
 pub fn downloader_available(find: impl Fn(&str) -> Option<PathBuf>) -> bool {
     find(DOWNLOADER_PROGRAM).is_some()
 }
+
+/// One audio file the local scan found: `path` is what mpv plays, `name` is
+/// the file name the lookup reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalTrack {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+/// Whether `name` is one of [`AUDIO_EXTENSIONS`]'s files: what the local scan
+/// keeps, while covers, thumbnails and notes are dropped by their extension.
+pub fn is_audio_file(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|extension| AUDIO_EXTENSIONS.contains(&extension.as_str()))
+}
+
+/// [`ENV_MUSIC_LOCAL_DIR`] from the process environment.
+pub fn local_dir() -> PathBuf {
+    resolve_local_dir(|name| std::env::var(name).ok())
+}
+
+/// The local folder with an injected lookup, so the trimming rule is testable
+/// without mutating the process environment: trimmed, and unset or blank
+/// meaning [`DEFAULT_LOCAL_DIR`], the same forgiving read as the playlist.
+pub fn resolve_local_dir(getenv: impl Fn(&str) -> Option<String>) -> PathBuf {
+    getenv(ENV_MUSIC_LOCAL_DIR)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_LOCAL_DIR), PathBuf::from)
+}
+
+/// The words a music request carries that are never part of a track's name:
+/// the ask itself ("pon", "escuchar"), the generic nouns ("música",
+/// "canción") and the glue ("de", "la", "mi"). Compared against folded
+/// tokens, so every entry is lowercase and accent-free. A query left with no
+/// words after dropping these ("mi música") is a request over the whole
+/// folder, not a search for a track called that.
+const QUERY_NOISE: &[&str] = &[
+    // The ask itself: verbs and politeness.
+    "pon",
+    "pone",
+    "poner",
+    "ponerme",
+    "poneme",
+    "ponme",
+    "ponte",
+    "ponga",
+    "pongan",
+    "pongeme",
+    "ponle",
+    "quiero",
+    "quisiera",
+    "escuchar",
+    "escucha",
+    "escuchemos",
+    "suena",
+    "suene",
+    "dame",
+    "ponerle",
+    // The generic nouns a request carries.
+    "musica",
+    "cancion",
+    "canciones",
+    "tema",
+    "temas",
+    "artista",
+    "canto",
+    // Articles, pronouns and glue: Spanish.
+    "el",
+    "la",
+    "los",
+    "las",
+    "un",
+    "una",
+    "unos",
+    "unas",
+    "lo",
+    "le",
+    "les",
+    "al",
+    "del",
+    "de",
+    "y",
+    "o",
+    "u",
+    "en",
+    "con",
+    "por",
+    "para",
+    "que",
+    "se",
+    "su",
+    "mi",
+    "tu",
+    "mis",
+    "sus",
+    "nos",
+    "yo",
+    // …and English.
+    "the",
+    "a",
+    "an",
+    "of",
+    "and",
+    "or",
+    "in",
+    "to",
+    "my",
+    "your",
+    "with",
+    "please",
+    // A request over the whole folder.
+    "algo",
+    "cualquier",
+    "cualquiera",
+    "random",
+    "aleatorio",
+    "azar",
+    // Naming the folder itself instead of a track: "poné música de mi
+    // carpeta" is a request over it, not a search for a file called that.
+    "carpeta",
+    "carpetas",
+    "local",
+    "locales",
+    "archivo",
+    "archivos",
+    "biblioteca",
+    "disco",
+    "discos",
+    "guardada",
+    "guardadas",
+    "guardado",
+    "guardados",
+];
+
+/// Lowercase with the accents folded away, so the query "mérida" and the
+/// file "Merida" are the same word. `ñ` folds to `n` on both sides too:
+/// "cancion" and "canción" are one word for a lookup.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|character| match character {
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// `text` as the words a lookup compares: lowercase, folded, split on
+/// anything that is not a letter or a digit.
+fn tokens(text: &str) -> Vec<String> {
+    fold(text)
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What the local lookup decided for one query over the scanned tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalLookup {
+    /// This track plays: its index in the scanned list. A query that
+    /// resembles a file's name lands here on the best-covered file; a query
+    /// that names no track at all ("mi música") lands here on a pick over
+    /// the folder, chosen from `seed` so the rule stays testable.
+    Match(usize),
+    /// Nothing local plays: the folder is empty, or nothing in it resembles
+    /// the query. The caller searches online instead.
+    NoMatch,
+}
+
+/// The local track `query` plays: the file whose name covers the most of the
+/// query, when that cover is the whole query or one strong word of it —
+/// because a spoken request arrives mangled ("Peter Heavey The Inventor of
+/// the Kiss" over "Piter-G | El inventor del beso") and a long query carries
+/// words the folder will never have. Only short survivors ("net" in "net
+/// ring") are coincidence, not resemblance: those fall back to the online
+/// search, as does everything else.
+pub fn local_lookup(query: &str, tracks: &[LocalTrack], seed: u64) -> LocalLookup {
+    if tracks.is_empty() {
+        return LocalLookup::NoMatch;
+    }
+    let wanted: Vec<String> = tokens(query)
+        .into_iter()
+        .filter(|token| token.len() >= 2 && !QUERY_NOISE.contains(&token.as_str()))
+        .collect();
+    if wanted.is_empty() {
+        return LocalLookup::Match((seed % tracks.len() as u64) as usize);
+    }
+    // The best cover, in the length of the words it matched; the first file
+    // wins a tie, and the scan order is the sorted one.
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    for (index, track) in tracks.iter().enumerate() {
+        let name = tokens(&track.name);
+        let (mut score, mut count, mut longest) = (0, 0, 0);
+        for word in &wanted {
+            if name.iter().any(|token| token == word) {
+                let length = word.chars().count();
+                score += length;
+                count += 1;
+                longest = longest.max(length);
+            }
+        }
+        if score == 0 {
+            continue;
+        }
+        if best.is_none_or(|(_, best_score, _, _)| score > best_score) {
+            best = Some((index, score, count, longest));
+        }
+    }
+    match best {
+        // Every word of the request is there, or a strong one is: play the
+        // file. Otherwise the resemblance is coincidence.
+        Some((index, _, count, longest)) if count == wanted.len() || longest >= STRONG_WORD => {
+            LocalLookup::Match(index)
+        }
+        _ => LocalLookup::NoMatch,
+    }
+}
+
+/// The length a matched word needs to carry a match on its own: short words
+/// ("net", "rap") turn up in unrelated names, long ones ("inventor",
+/// "darling") are the title.
+const STRONG_WORD: usize = 4;
 
 /// What the model reads after a play call whose title arrived.
 pub fn started(title: &str) -> String {

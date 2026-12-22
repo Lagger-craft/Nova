@@ -904,6 +904,155 @@ fn the_feedback_texts_say_what_was_recorded_or_why_not() {
     );
 }
 
+// ---- local music: the folder play_music reads before searching online -----
+
+fn local_track(name: &str) -> music::LocalTrack {
+    music::LocalTrack {
+        path: PathBuf::from(music::DEFAULT_LOCAL_DIR).join(name),
+        name: name.to_owned(),
+    }
+}
+
+#[test]
+fn an_audio_file_is_what_the_local_scan_keeps() {
+    assert!(music::is_audio_file(
+        "3AM - ALBA (Video Oficial) [cm-ezE4URyg].opus"
+    ));
+    assert!(music::is_audio_file("12ROSAS - Mérida.M4A"));
+    assert!(!music::is_audio_file("3AM - ALBA.png"));
+    assert!(!music::is_audio_file("notes.txt"));
+    assert!(!music::is_audio_file("no-extension"));
+    assert!(!music::is_audio_file(".nomedia"));
+}
+
+#[test]
+fn the_local_folder_is_the_env_override_or_the_default() {
+    assert_eq!(music::ENV_MUSIC_LOCAL_DIR, "NOVA_MUSIC_LOCAL_DIR");
+    assert_eq!(music::DEFAULT_LOCAL_DIR, "/mnt/externo/music");
+    assert_eq!(
+        music::resolve_local_dir(|_| None),
+        PathBuf::from(music::DEFAULT_LOCAL_DIR)
+    );
+    assert_eq!(
+        music::resolve_local_dir(
+            |name| (name == music::ENV_MUSIC_LOCAL_DIR).then(|| "  /mnt/otra-musica ".to_owned())
+        ),
+        PathBuf::from("/mnt/otra-musica")
+    );
+    assert_eq!(
+        music::resolve_local_dir(|_| Some("   ".to_owned())),
+        PathBuf::from(music::DEFAULT_LOCAL_DIR)
+    );
+}
+
+#[test]
+fn a_query_plays_the_local_file_that_carries_every_word() {
+    let tracks = vec![
+        local_track("3AM - ALBA (Video Oficial) [cm-ezE4URyg].opus"),
+        local_track("12ROSAS - Mérida (Videoclip Oficial).opus"),
+    ];
+    assert_eq!(
+        music::local_lookup("3AM ALBA", &tracks, 0),
+        music::LocalLookup::Match(0)
+    );
+    // The ask's own words never block a match.
+    assert_eq!(
+        music::local_lookup("el tema de 3am", &tracks, 0),
+        music::LocalLookup::Match(0)
+    );
+    // Accents fold on both sides: the file says Mérida, the query need not.
+    assert_eq!(
+        music::local_lookup("merida", &tracks, 0),
+        music::LocalLookup::Match(1)
+    );
+    // A word the folder does not have is the online search, never a guess.
+    assert_eq!(
+        music::local_lookup("3AM rosalia", &tracks, 0),
+        music::LocalLookup::NoMatch
+    );
+    assert_eq!(
+        music::local_lookup("lofi hip hop", &tracks, 0),
+        music::LocalLookup::NoMatch
+    );
+}
+
+#[test]
+fn a_partial_match_with_a_strong_word_still_plays_local() {
+    let tracks = vec![
+        local_track(
+            "Piter-G ｜ El inventor del beso (VIDEOCLIP YA DISPONIBLE EN EL CANAL) [h3krVQ9Fq1M].opus",
+        ),
+        local_track("Darling - ZeroTwo Amor y Caos ｜ Proyecto Isekai ｜ Trap [EpA6FqJLl5U].opus"),
+    ];
+    // The microphone mangles titles: only one word of the request survives
+    // in the file's name, and that is enough when the survivor is a strong
+    // one — these are the user's real requests, verbatim from the history.
+    assert_eq!(
+        music::local_lookup("Peter Heavey The Inventor of the Kiss", &tracks, 0),
+        music::LocalLookup::Match(0)
+    );
+    assert_eq!(
+        music::local_lookup("Darling in the FranXX OST battle action theme", &tracks, 0),
+        music::LocalLookup::Match(1)
+    );
+    // Only short words surviving is coincidence, not resemblance: the
+    // online search takes it.
+    assert_eq!(
+        music::local_lookup("net ring", &[local_track("net vibe.opus")], 0),
+        music::LocalLookup::NoMatch
+    );
+    // The best cover wins: track 0 carries three of the four words.
+    assert_eq!(
+        music::local_lookup(
+            "piter inventor beso rola",
+            &[local_track("x.opus"), tracks[0].clone()],
+            0
+        ),
+        music::LocalLookup::Match(1)
+    );
+}
+
+#[test]
+fn the_words_of_asking_which_folder_leave_a_pick_over_the_folder() {
+    let tracks = vec![local_track("a.opus"), local_track("b.opus")];
+    // "poné música de mi carpeta" folds to noise on every word: the folder
+    // itself is the request, so a pick over it (seed 3 % 2 = 1).
+    assert_eq!(
+        music::local_lookup("poné música de mi carpeta", &tracks, 3),
+        music::LocalLookup::Match(1)
+    );
+    assert_eq!(
+        music::local_lookup("la música local", &tracks, 0),
+        music::LocalLookup::Match(0)
+    );
+}
+
+#[test]
+fn a_query_without_track_words_is_a_pick_over_the_folder() {
+    let tracks = vec![
+        local_track("a.opus"),
+        local_track("b.opus"),
+        local_track("c.opus"),
+    ];
+    assert_eq!(
+        music::local_lookup("mi música", &tracks, 0),
+        music::LocalLookup::Match(0)
+    );
+    assert_eq!(
+        music::local_lookup("mi música", &tracks, 2),
+        music::LocalLookup::Match(2)
+    );
+    assert_eq!(
+        music::local_lookup("pon algo", &tracks, 1),
+        music::LocalLookup::Match(1)
+    );
+    // Nothing local at all: the caller searches online as it always did.
+    assert_eq!(
+        music::local_lookup("mi música", &[], 0),
+        music::LocalLookup::NoMatch
+    );
+}
+
 // ---- music volume (S4/T5): every fixture is a line mpv v0.42.0 really sent --
 //
 // Captured from one detached instance launched exactly as `player_argv` does:

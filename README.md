@@ -41,10 +41,16 @@ staged independence plan.
   `seria` (default) or `lop-demon-maid`. The choice is saved in the app's
   `settings.json` under `live2dCharacter` and is used both for the avatar
   window URL and the embedded studio canvas. The `lop-demon-maid` pack must be
-  installed at
-  `~/Projects/langcore-live2d-studio/public/characters/lop-demon-maid/` (from
-  https://github.com/helplesspur/femme-soule-live2d); its software is AGPL-3.0
+  installed from https://github.com/helplesspur/femme-soule-live2d into the
+  studio in two places: its assets in
+  `~/Projects/langcore-live2d-studio/public/characters/lop-demon-maid/` and its
+  manifest in
+  `~/Projects/langcore-live2d-studio/src/characters/lop-demon-maid/pack.json`
+  (the studio only discovers packs from `src/characters/*/pack.json`; a pack
+  placed only under `public/` is never registered). Its software is AGPL-3.0
   and its art assets are non-commercial only (see that repo's `ASSET-NOTICE.md`).
+  An unknown `character=` in the pet URL falls back to the default character
+  and shows a notice instead of switching silently.
 - **Planned** — full native Live2D character integration (T14) and the full
   voice loop: microphone VAD → STT (API or local) → agent → TTS (T15).
 - **Staged independence** — bundled runtime first, then migrating
@@ -147,8 +153,13 @@ geocoded with Open-Meteo's keyless geocoding API, and without it the assistant
 says it has no location instead of guessing one. Neither the weather nor the
 search needs an API key.
 
-The assistant also plays music, with `mpv` and `yt-dlp` installed: a question
-like "poné música de lofi" searches YouTube and plays the top result, while
+The assistant also plays music, with `mpv` installed and `yt-dlp` for YouTube:
+music on disk comes first — `play_music` looks in the local folder
+(`NOVA_MUSIC_LOCAL_DIR`, defaulting to `/mnt/externo/music`) and plays the file
+whose name covers the request best (the whole request or one strong word of
+it, since a spoken title arrives mangled), while a request with no track words
+at all like "pon mi música" picks a track from that folder; with no resemblance
+at all the words go to YouTube and `yt-dlp` plays the top result.
 `NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
 playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
 track. Playlist URLs are opened as whole playlists, not as the single video

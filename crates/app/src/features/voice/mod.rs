@@ -19,6 +19,7 @@ pub mod player;
 pub mod push_to_talk;
 pub mod speech;
 pub mod stt;
+pub mod tts;
 pub mod turn;
 
 /// Which session a recording belongs to, and the voice mode it had at the

@@ -142,6 +142,7 @@ pub(super) enum SettingsPage {
     IntegrationsMcp,
     IntegrationsMaestro,
     IntegrationsLive2d,
+    IntegrationsVoice,
     RemoteAccess,
     NotificationsAlerts,
     NotificationsWater,
@@ -166,7 +167,7 @@ struct PageInfo {
 
 impl SettingsPage {
     /// Every page, in the rail's order.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::GeneralShell,
         Self::GeneralBackend,
         Self::GeneralWorkspaces,
@@ -190,6 +191,7 @@ impl SettingsPage {
         Self::IntegrationsMcp,
         Self::IntegrationsMaestro,
         Self::IntegrationsLive2d,
+        Self::IntegrationsVoice,
         Self::RemoteAccess,
         Self::NotificationsAlerts,
         Self::NotificationsWater,
@@ -365,6 +367,13 @@ impl SettingsPage {
                 "settings.nav.integrations.live2d",
                 "settings.nav.integrations.live2d.description",
                 "langcore live2d avatar character vtuber shuangxian studio bridge",
+            ),
+            Self::IntegrationsVoice => (
+                C::Integrations,
+                "settings-nav-integrations-voice",
+                "settings.nav.integrations.voice",
+                "settings.nav.integrations.voice.description",
+                "tts voice speech kokoro elevenlabs audio reply hablar voz síntesis nube local",
             ),
             Self::RemoteAccess => (
                 C::RemoteAccess,
@@ -863,6 +872,8 @@ mod tests {
             ("mcp servers", SettingsPage::IntegrationsMcp),
             ("maestro", SettingsPage::IntegrationsMaestro),
             ("langcore live2d", SettingsPage::IntegrationsLive2d),
+            ("tts", SettingsPage::IntegrationsVoice),
+            ("kokoro", SettingsPage::IntegrationsVoice),
             ("terminal theme", SettingsPage::AppearanceTerminal),
             ("banner", SettingsPage::AppearanceTerminal),
             ("scene motion", SettingsPage::AppearanceEffects),

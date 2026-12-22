@@ -156,6 +156,7 @@ pub fn run(
         crate::features::waifu::init(cx);
         // SUPER+Z push-to-talk (T5): registers the system-wide hotkey on
         // its own thread; a no-op when voice is off.
+        crate::features::voice::tts::init();
         crate::features::voice::push_to_talk::init(cx);
         workspace::last_tab::init(cx);
         workspace::tab_order::init(cx);

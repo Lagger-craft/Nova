@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use super::{elevenlabs, is_recording, kokoro, player, push_to_talk};
+use super::{elevenlabs, is_recording, kokoro, player, push_to_talk, tts};
 use crate::features::{setup::live2d, waifu};
 
 struct Job {
@@ -189,61 +189,102 @@ pub(super) fn cancel_for_recording() {
     player::stop_playback();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    ElevenLabs,
+    Kokoro,
+}
+
+/// The providers to try for one reply, in order. ElevenLabs comes first only
+/// when enabled and configured; Kokoro when enabled; an empty plan is silence.
+fn speech_plan(
+    elevenlabs_enabled: bool,
+    elevenlabs_configured: bool,
+    kokoro_enabled: bool,
+) -> Vec<Provider> {
+    let mut plan = Vec::new();
+    if elevenlabs_enabled && elevenlabs_configured {
+        plan.push(Provider::ElevenLabs);
+    }
+    if kokoro_enabled {
+        plan.push(Provider::Kokoro);
+    }
+    plan
+}
+
 fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
     if cancelled() {
         return;
     }
-    // The file resolver already applies environment-over-file precedence
-    // per field; gating it behind `config_from_env()` would drop the file's
-    // voice/model whenever the env key alone is set.
-    if let Some(config) = gentle_core::voice::elevenlabs::config_from_config_file() {
-        match elevenlabs::synthesize_cancellable(&config, text, cancelled) {
-            Ok(samples) => {
-                if cancelled() {
-                    return;
+    // The file resolver already applies environment-over-file precedence per
+    // field; gating it behind `config_from_env()` would drop the file's
+    // voice/model whenever the env key alone is set. Resolved once so the
+    // plan and the ElevenLabs arm act on the same decision.
+    let elevenlabs_config = gentle_core::voice::elevenlabs::config_from_config_file();
+    let plan = speech_plan(
+        tts::elevenlabs_enabled(),
+        elevenlabs_config.is_some(),
+        tts::kokoro_enabled(),
+    );
+    for provider in plan {
+        if cancelled() {
+            return;
+        }
+        match provider {
+            Provider::ElevenLabs => {
+                // The plan offers ElevenLabs only when a key resolved.
+                let Some(config) = elevenlabs_config.as_ref() else {
+                    continue;
+                };
+                match elevenlabs::synthesize_cancellable(config, text, cancelled) {
+                    Ok(samples) => {
+                        if cancelled() {
+                            return;
+                        }
+                        // The mouth opens with the audio, not through the fetch.
+                        open_mouth(
+                            text,
+                            elevenlabs::envelope_frame_ms(),
+                            &samples,
+                            gentle_core::voice::elevenlabs::SAMPLE_RATE,
+                        );
+                        if cancelled() {
+                            return;
+                        }
+                        if let Err(err) = elevenlabs::play_cancellable(&samples, cancelled)
+                            && !cancelled()
+                        {
+                            eprintln!("nova: speech failed: {err}");
+                        }
+                        return;
+                    }
+                    Err(failure) => {
+                        if cancelled() {
+                            return;
+                        }
+                        eprintln!("{}", push_to_talk::remote_failure(&failure));
+                    }
                 }
-                // The mouth opens with the audio, not through the fetch.
-                open_mouth(
-                    text,
-                    elevenlabs::envelope_frame_ms(),
-                    &samples,
-                    gentle_core::voice::elevenlabs::SAMPLE_RATE,
-                );
-                if cancelled() {
-                    return;
-                }
-                if let Err(err) = elevenlabs::play_cancellable(&samples, cancelled)
+            }
+            Provider::Kokoro => {
+                let tts = kokoro::KokoroTTS::new();
+                let played = tts.speak_with_cancel(text, cancelled, |samples| {
+                    // Synthesis just finished: open the mouth together with the audio.
+                    open_mouth(
+                        text,
+                        kokoro::envelope_frame_ms(),
+                        samples,
+                        gentle_core::voice::SAMPLE_RATE,
+                    );
+                });
+                if let Err(err) = played
                     && !cancelled()
                 {
                     eprintln!("nova: speech failed: {err}");
                 }
                 return;
             }
-            Err(failure) => {
-                if cancelled() {
-                    return;
-                }
-                eprintln!("{}", push_to_talk::remote_failure(&failure));
-            }
         }
-    }
-    if cancelled() {
-        return;
-    }
-    let tts = kokoro::KokoroTTS::new();
-    let played = tts.speak_with_cancel(text, cancelled, |samples| {
-        // Synthesis just finished: open the mouth together with the audio.
-        open_mouth(
-            text,
-            kokoro::envelope_frame_ms(),
-            samples,
-            gentle_core::voice::SAMPLE_RATE,
-        );
-    });
-    if let Err(err) = played
-        && !cancelled()
-    {
-        eprintln!("nova: speech failed: {err}");
     }
 }
 
@@ -261,7 +302,7 @@ fn open_mouth(text: &str, frame_ms: u64, samples: &[f32], sample_rate: u32) {
 mod tests {
     use std::sync::mpsc;
 
-    use super::Sequencer;
+    use super::{Provider, Sequencer, speech_plan};
 
     #[test]
     fn newer_utterance_supersedes_pending_and_cancels_the_active_one() {
@@ -303,5 +344,20 @@ mod tests {
         assert!(!seq.is_current(generation));
         assert!(waiter.try_recv().is_ok(), "pending waiter is released");
         assert!(seq.take_pending().is_none());
+    }
+
+    #[test]
+    fn speech_plan_orders_enabled_providers_and_skips_disabled_ones() {
+        assert_eq!(
+            speech_plan(true, true, true),
+            vec![Provider::ElevenLabs, Provider::Kokoro]
+        );
+        assert_eq!(speech_plan(false, true, true), vec![Provider::Kokoro]);
+        assert_eq!(speech_plan(true, true, false), vec![Provider::ElevenLabs]);
+        assert_eq!(speech_plan(true, false, true), vec![Provider::Kokoro]);
+        assert_eq!(speech_plan(false, false, true), vec![Provider::Kokoro]);
+        assert!(speech_plan(true, false, false).is_empty());
+        assert!(speech_plan(false, true, false).is_empty());
+        assert!(speech_plan(false, false, false).is_empty());
     }
 }

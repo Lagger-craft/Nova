@@ -76,6 +76,7 @@ impl SettingsView {
             }
             SettingsPage::IntegrationsMaestro => Some(integrations::maestro(self, cx)),
             SettingsPage::IntegrationsLive2d => Some(integrations::live2d(self, cx)),
+            SettingsPage::IntegrationsVoice => Some(integrations::voice(cx)),
             SettingsPage::RemoteAccess => Some(remote_access::render(self, cx)),
             SettingsPage::NotificationsAlerts => Some(page_.child(self.notifications_section(cx))),
             SettingsPage::NotificationsWater => Some(page_.child(self.hydration_section(cx))),

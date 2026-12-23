@@ -41,8 +41,9 @@ pub(super) fn maestro(view: &SettingsView, cx: &mut Context<SettingsView>) -> Di
 }
 
 /// Reply speech's provider switches: each voice can be turned off without
-/// touching configuration, and both off leaves replies silent.
+/// touching configuration, and all three off leaves replies silent.
 pub(super) fn voice(cx: &mut Context<SettingsView>) -> Div {
+    let xtts = tts::xtts_enabled();
     let kokoro = tts::kokoro_enabled();
     let elevenlabs = tts::elevenlabs_enabled();
     let section = section_described(
@@ -50,6 +51,18 @@ pub(super) fn voice(cx: &mut Context<SettingsView>) -> Div {
         language::text(cx, "settings.integrations.voice.section"),
         language::text(cx, "settings.integrations.voice.description"),
     )
+    .child(setting(
+        language::text(cx, "settings.integrations.voice.xtts"),
+        Some(language::text(cx, "settings.integrations.voice.xtts_hint").into()),
+        layout::switch(
+            "voice-xtts",
+            xtts,
+            cx.listener(|_, on: &bool, _, cx| {
+                tts::set_xtts(*on);
+                cx.notify();
+            }),
+        ),
+    ))
     .child(setting(
         language::text(cx, "settings.integrations.voice.kokoro"),
         Some(language::text(cx, "settings.integrations.voice.kokoro_hint").into()),
@@ -74,7 +87,7 @@ pub(super) fn voice(cx: &mut Context<SettingsView>) -> Div {
             }),
         ),
     ));
-    if !kokoro && !elevenlabs {
+    if !xtts && !kokoro && !elevenlabs {
         section.child(layout::note(
             Tone::Info,
             language::text(cx, "settings.integrations.voice.all_off"),

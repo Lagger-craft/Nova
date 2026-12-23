@@ -5,11 +5,12 @@
 //! active utterance and any pending one. No detached thread is spawned per
 //! completed answer.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use super::{elevenlabs, is_recording, kokoro, player, push_to_talk, tts};
+use super::{elevenlabs, is_recording, kokoro, player, push_to_talk, tts, xtts};
 use crate::features::{setup::live2d, waifu};
 
 struct Job {
@@ -191,18 +192,24 @@ pub(super) fn cancel_for_recording() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Provider {
+    Xtts,
     ElevenLabs,
     Kokoro,
 }
 
-/// The providers to try for one reply, in order. ElevenLabs comes first only
-/// when enabled and configured; Kokoro when enabled; an empty plan is silence.
+/// The providers to try for one reply, in order (S5): local XTTS (opt-in)
+/// first, then ElevenLabs when enabled and configured, then Kokoro. An empty
+/// plan is silence.
 fn speech_plan(
+    xtts_enabled: bool,
     elevenlabs_enabled: bool,
     elevenlabs_configured: bool,
     kokoro_enabled: bool,
 ) -> Vec<Provider> {
     let mut plan = Vec::new();
+    if xtts_enabled {
+        plan.push(Provider::Xtts);
+    }
     if elevenlabs_enabled && elevenlabs_configured {
         plan.push(Provider::ElevenLabs);
     }
@@ -210,6 +217,75 @@ fn speech_plan(
         plan.push(Provider::Kokoro);
     }
     plan
+}
+
+fn is_reference_audio(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".wav") || lower.ends_with(".mp3")
+}
+
+/// The `.wav`/`.mp3` files currently in `dir`, sorted alphabetically; a
+/// missing or unreadable folder has none.
+fn list_reference_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            (entry.path().is_file() && is_reference_audio(&name)).then_some(name)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Resolve one character clip inside `dir` from `files` (the names found
+/// there): the configured `stem`'s `.wav`/`.mp3` when set, else the first
+/// `.wav`/`.mp3` alphabetically. Anything else is `None` — a configured stem
+/// never silently picks another character, and the result never leaves `dir`.
+fn resolve_reference(dir: &Path, files: &[String], stem: Option<&str>) -> Option<PathBuf> {
+    match stem.map(str::trim).filter(|stem| !stem.is_empty()) {
+        Some(stem) => [format!("{stem}.wav"), format!("{stem}.mp3")]
+            .into_iter()
+            .find(|candidate| files.iter().any(|name| name == candidate))
+            .map(|name| dir.join(name)),
+        None => files
+            .iter()
+            .filter(|name| is_reference_audio(name))
+            .min()
+            .map(|name| dir.join(name)),
+    }
+}
+
+/// Write synthesized samples as a WAV in a temp dir and play them through the
+/// shared player with prompt cancellation — the path Kokoro and ElevenLabs
+/// take for their own sample rates.
+fn play_samples(
+    samples: &[f32],
+    sample_rate: u32,
+    cancelled: &(impl Fn() -> bool + ?Sized),
+) -> Result<(), gentle_core::voice::VoiceError> {
+    if cancelled() {
+        return Ok(());
+    }
+    let player = player::resolve_player()?;
+    let temp = tempfile::Builder::new()
+        .prefix("nova-xtts-")
+        .tempdir()
+        .map_err(|err| gentle_core::voice::VoiceError::audio_write_failed(&err.to_string()))?;
+    let wav = temp.path().join("reply.wav");
+    std::fs::write(
+        &wav,
+        gentle_core::voice::pcm_wav_bytes(samples, sample_rate)?,
+    )
+    .map_err(|err| gentle_core::voice::VoiceError::audio_write_failed(&err.to_string()))?;
+    if cancelled() {
+        return Ok(());
+    }
+    player::play_wav_cancellable(&wav, &player, cancelled)?;
+    Ok(())
 }
 
 fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
@@ -222,6 +298,7 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
     // plan and the ElevenLabs arm act on the same decision.
     let elevenlabs_config = gentle_core::voice::elevenlabs::config_from_config_file();
     let plan = speech_plan(
+        tts::xtts_enabled(),
         tts::elevenlabs_enabled(),
         elevenlabs_config.is_some(),
         tts::kokoro_enabled(),
@@ -231,6 +308,78 @@ fn speak_now(text: &str, cancelled: &(impl Fn() -> bool + ?Sized)) {
             return;
         }
         match provider {
+            Provider::Xtts => {
+                let Some(dir) = crate::shared::data_dir::app().map(|dir| dir.join("voice-refs"))
+                else {
+                    eprintln!(
+                        "nova: local XTTS skipped: no app data folder for voice-refs; trying the next voice"
+                    );
+                    continue;
+                };
+                let files = list_reference_files(&dir);
+                let stem = tts::xtts_voice();
+                let Some(reference) = resolve_reference(&dir, &files, stem.as_deref()) else {
+                    let reason = if !dir.is_dir() {
+                        format!("voice-refs folder {} does not exist", dir.display())
+                    } else if files.is_empty() {
+                        format!("no .wav or .mp3 reference clips in {}", dir.display())
+                    } else {
+                        format!(
+                            "no reference clip matching voice {:?} in {}",
+                            stem.as_deref().unwrap_or_default(),
+                            dir.display()
+                        )
+                    };
+                    eprintln!("nova: local XTTS skipped: {reason}; trying the next voice");
+                    continue;
+                };
+                // Spawning can wait up to 90 s for the model load; cancellation
+                // is honored before and after, not inside the health poll.
+                if let Err(err) = xtts::spawn_server() {
+                    if cancelled() {
+                        return;
+                    }
+                    eprintln!("nova: local XTTS failed to start: {err}; trying the next voice");
+                    continue;
+                }
+                if cancelled() {
+                    return;
+                }
+                match xtts::synthesize_cancellable(
+                    xtts::Params::from_env(),
+                    text,
+                    &reference,
+                    xtts::DEFAULT_LANGUAGE,
+                    cancelled,
+                ) {
+                    Ok(samples) => {
+                        if cancelled() {
+                            return;
+                        }
+                        open_mouth(
+                            text,
+                            kokoro::envelope_frame_ms(),
+                            &samples,
+                            xtts::SAMPLE_RATE,
+                        );
+                        if cancelled() {
+                            return;
+                        }
+                        if let Err(err) = play_samples(&samples, xtts::SAMPLE_RATE, cancelled)
+                            && !cancelled()
+                        {
+                            eprintln!("nova: speech failed: {err}");
+                        }
+                        return;
+                    }
+                    Err(err) => {
+                        if cancelled() {
+                            return;
+                        }
+                        eprintln!("nova: local XTTS failed: {err}; trying the next voice");
+                    }
+                }
+            }
             Provider::ElevenLabs => {
                 // The plan offers ElevenLabs only when a key resolved.
                 let Some(config) = elevenlabs_config.as_ref() else {
@@ -302,7 +451,7 @@ fn open_mouth(text: &str, frame_ms: u64, samples: &[f32], sample_rate: u32) {
 mod tests {
     use std::sync::mpsc;
 
-    use super::{Provider, Sequencer, speech_plan};
+    use super::{Sequencer, resolve_reference, speech_plan};
 
     #[test]
     fn newer_utterance_supersedes_pending_and_cancels_the_active_one() {
@@ -347,17 +496,78 @@ mod tests {
     }
 
     #[test]
-    fn speech_plan_orders_enabled_providers_and_skips_disabled_ones() {
+    fn speech_plan_orders_local_then_elevenlabs_then_kokoro_and_skips_disabled() {
+        use super::Provider::{ElevenLabs, Kokoro, Xtts};
+        // (xtts, elevenlabs, elevenlabs_configured, kokoro) -> plan
+        let cases = [
+            ((true, true, true, true), vec![Xtts, ElevenLabs, Kokoro]),
+            ((true, true, false, true), vec![Xtts, Kokoro]),
+            ((true, true, true, false), vec![Xtts, ElevenLabs]),
+            ((true, true, false, false), vec![Xtts]),
+            ((true, false, true, true), vec![Xtts, Kokoro]),
+            ((true, false, false, true), vec![Xtts, Kokoro]),
+            ((true, false, true, false), vec![Xtts]),
+            ((true, false, false, false), vec![Xtts]),
+            ((false, true, true, true), vec![ElevenLabs, Kokoro]),
+            ((false, true, false, true), vec![Kokoro]),
+            ((false, true, true, false), vec![ElevenLabs]),
+            ((false, true, false, false), vec![]),
+            ((false, false, true, true), vec![Kokoro]),
+            ((false, false, false, true), vec![Kokoro]),
+            ((false, false, true, false), vec![]),
+            ((false, false, false, false), vec![]),
+        ];
+        for ((xtts, elevenlabs, configured, kokoro), expected) in cases {
+            assert_eq!(
+                speech_plan(xtts, elevenlabs, configured, kokoro),
+                expected,
+                "xtts={xtts} elevenlabs={elevenlabs} configured={configured} kokoro={kokoro}"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_clip_resolution_uses_the_stem_or_the_first_audio_file() {
+        let dir = std::path::Path::new("/data/voice-refs");
+        let files: Vec<String> = ["zero.mp3", "rem.wav", "notes.txt", "beta.mp3", "alpha.wav"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         assert_eq!(
-            speech_plan(true, true, true),
-            vec![Provider::ElevenLabs, Provider::Kokoro]
+            resolve_reference(dir, &files, None),
+            Some(dir.join("alpha.wav")),
+            "no stem picks the first .wav/.mp3 alphabetically"
         );
-        assert_eq!(speech_plan(false, true, true), vec![Provider::Kokoro]);
-        assert_eq!(speech_plan(true, true, false), vec![Provider::ElevenLabs]);
-        assert_eq!(speech_plan(true, false, true), vec![Provider::Kokoro]);
-        assert_eq!(speech_plan(false, false, true), vec![Provider::Kokoro]);
-        assert!(speech_plan(true, false, false).is_empty());
-        assert!(speech_plan(false, true, false).is_empty());
-        assert!(speech_plan(false, false, false).is_empty());
+        let reversed: Vec<String> = files.iter().rev().cloned().collect();
+        assert_eq!(
+            resolve_reference(dir, &reversed, None),
+            Some(dir.join("alpha.wav")),
+            "listing order does not change the choice"
+        );
+        assert_eq!(
+            resolve_reference(dir, &files, Some("rem")),
+            Some(dir.join("rem.wav"))
+        );
+        assert_eq!(
+            resolve_reference(dir, &files, Some("zero")),
+            Some(dir.join("zero.mp3"))
+        );
+        assert_eq!(
+            resolve_reference(dir, &files, Some("missing")),
+            None,
+            "a configured stem must not silently pick another character"
+        );
+        assert_eq!(resolve_reference(dir, &files, Some("../rem")), None);
+        let resolved = resolve_reference(dir, &files, Some("rem"));
+        assert_eq!(
+            resolved.as_deref().and_then(std::path::Path::parent),
+            Some(dir),
+            "the resolved clip stays inside voice-refs"
+        );
+        assert_eq!(resolve_reference(dir, &[], None), None);
+        assert_eq!(
+            resolve_reference(dir, &["notes.txt".to_owned()], None),
+            None
+        );
     }
 }

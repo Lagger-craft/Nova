@@ -21,6 +21,7 @@ pub mod speech;
 pub mod stt;
 pub mod tts;
 pub mod turn;
+pub mod xtts;
 
 /// Which session a recording belongs to, and the voice mode it had at the
 /// moment recording started (S3/F-A). Delivery uses this snapshot, never the

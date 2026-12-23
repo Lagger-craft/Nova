@@ -4,10 +4,13 @@
 //! Reply speech runs on its own worker thread with no GPUI context, so the
 //! switches live in process-wide atomics, like the recording flag in
 //! `voice/mod.rs`. The choice persists in `<app data dir>/settings.json` as
-//! `ttsKokoro` and `ttsElevenlabs`. A missing file or missing key defaults
-//! both to on; an unreadable or non-boolean store keeps Kokoro on and turns
-//! ElevenLabs off, so a corrupt store never sends reply text to the cloud
-//! against the user's choice. A failed save leaves the switch where it was.
+//! `ttsKokoro`, `ttsElevenlabs` and `ttsXtts` (opt-in slow local voice,
+//! default off), plus the string `ttsXttsVoice` naming a reference clip stem.
+//! A missing file or missing key defaults Kokoro and ElevenLabs to on and
+//! XTTS to off; an unreadable or non-boolean store keeps Kokoro on and turns
+//! ElevenLabs and XTTS off, so a corrupt store never sends reply text to the
+//! cloud or starts the slow local model against the user's choice. A failed
+//! save leaves the switch where it was.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +21,12 @@ use crate::shared::themes;
 
 const KOKORO_KEY: &str = "ttsKokoro";
 const ELEVENLABS_KEY: &str = "ttsElevenlabs";
+const XTTS_KEY: &str = "ttsXtts";
+const XTTS_VOICE_KEY: &str = "ttsXttsVoice";
 
 static KOKORO: AtomicBool = AtomicBool::new(true);
 static ELEVENLABS: AtomicBool = AtomicBool::new(true);
+static XTTS: AtomicBool = AtomicBool::new(false);
 
 /// What the settings file says about one switch: the saved value, nothing
 /// saved yet, or a store that exists but cannot be read as a boolean.
@@ -50,14 +56,15 @@ fn read_saved(path: &Path, key: &str) -> Saved {
     }
 }
 
-/// The switch for `key`: on when nothing was ever saved, the saved value
-/// otherwise, and `on_when_invalid` for a broken store — ElevenLabs passes
-/// false so a store it cannot read never re-enables the cloud provider,
-/// Kokoro passes true because local synthesis carries no such risk.
-fn read_enabled(path: &Path, key: &str, on_when_invalid: bool) -> bool {
+/// The switch for `key`: `on_when_absent` when nothing was ever saved, the
+/// saved value otherwise, and `on_when_invalid` for a broken store —
+/// ElevenLabs passes false so a store it cannot read never re-enables the
+/// cloud provider, Kokoro passes true because local synthesis carries no such
+/// risk, and XTTS (opt-in slow mode) defaults off either way.
+fn read_enabled(path: &Path, key: &str, on_when_absent: bool, on_when_invalid: bool) -> bool {
     match read_saved(path, key) {
         Saved::Value(on) => on,
-        Saved::Absent => true,
+        Saved::Absent => on_when_absent,
         Saved::Invalid(reason) => {
             eprintln!("nova: settings store: {key} is {reason}; defaulting to {on_when_invalid}");
             on_when_invalid
@@ -84,24 +91,40 @@ fn persist_at(flag: &AtomicBool, key: &str, on: bool, path: Option<&Path>) {
 
 fn read_switches(path: &Path) -> (bool, bool) {
     (
-        read_enabled(path, KOKORO_KEY, true),
-        read_enabled(path, ELEVENLABS_KEY, false),
+        read_enabled(path, KOKORO_KEY, true, true),
+        read_enabled(path, ELEVENLABS_KEY, true, false),
     )
+}
+
+fn read_xtts_enabled(path: &Path) -> bool {
+    read_enabled(path, XTTS_KEY, false, false)
+}
+
+/// `ttsXttsVoice` holds a reference clip stem inside `<app data dir>/voice-refs/`;
+/// anything but a non-empty string is unset.
+fn read_xtts_voice(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let stem = value.get(XTTS_VOICE_KEY)?.as_str()?.trim();
+    (!stem.is_empty()).then(|| stem.to_owned())
 }
 
 fn load_from(path: &Path) {
     let (kokoro, elevenlabs) = read_switches(path);
     KOKORO.store(kokoro, Ordering::Release);
     ELEVENLABS.store(elevenlabs, Ordering::Release);
+    XTTS.store(read_xtts_enabled(path), Ordering::Release);
 }
 
-/// Read the saved switches at startup; no settings file keeps both on.
+/// Read the saved switches at startup; no settings file keeps Kokoro and
+/// ElevenLabs on and XTTS off.
 pub fn init() {
     match themes::store_path() {
         Some(path) => load_from(&path),
         None => {
             KOKORO.store(true, Ordering::Release);
             ELEVENLABS.store(true, Ordering::Release);
+            XTTS.store(false, Ordering::Release);
         }
     }
 }
@@ -112,6 +135,15 @@ pub fn kokoro_enabled() -> bool {
 
 pub fn elevenlabs_enabled() -> bool {
     ELEVENLABS.load(Ordering::Acquire)
+}
+
+pub fn xtts_enabled() -> bool {
+    XTTS.load(Ordering::Acquire)
+}
+
+/// The configured reference clip stem (`ttsXttsVoice`), if any.
+pub fn xtts_voice() -> Option<String> {
+    themes::store_path().as_deref().and_then(read_xtts_voice)
 }
 
 pub fn set_kokoro(on: bool) {
@@ -127,11 +159,18 @@ pub fn set_elevenlabs(on: bool) {
     );
 }
 
+pub fn set_xtts(on: bool) {
+    persist_at(&XTTS, XTTS_KEY, on, themes::store_path().as_deref());
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{ELEVENLABS_KEY, KOKORO_KEY, Saved, persist_at, read_saved, read_switches};
+    use super::{
+        ELEVENLABS_KEY, KOKORO_KEY, Saved, XTTS_KEY, persist_at, read_saved, read_switches,
+        read_xtts_enabled, read_xtts_voice,
+    };
 
     #[test]
     fn a_fresh_store_defaults_both_switches_on() {
@@ -194,5 +233,72 @@ mod tests {
         let flag = AtomicBool::new(true);
         persist_at(&flag, ELEVENLABS_KEY, false, Some(&settings));
         assert!(flag.load(Ordering::Acquire));
+
+        let xtts = AtomicBool::new(false);
+        persist_at(&xtts, XTTS_KEY, true, Some(&settings));
+        assert!(!xtts.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn xtts_defaults_off_when_absent_or_non_boolean_while_the_others_stay_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let settings = dir.path().join("settings.json");
+        assert_eq!(read_switches(&settings), (true, true));
+        assert!(!read_xtts_enabled(&settings));
+
+        std::fs::write(&settings, r#"{"theme": "Gentle"}"#).expect("write settings");
+        assert_eq!(read_switches(&settings), (true, true));
+        assert!(!read_xtts_enabled(&settings));
+
+        std::fs::write(&settings, r#"{"ttsXtts": "on"}"#).expect("write settings");
+        assert!(!read_xtts_enabled(&settings));
+
+        std::fs::write(&settings, r#"{"ttsXtts": true}"#).expect("write settings");
+        assert!(read_xtts_enabled(&settings));
+
+        std::fs::write(&settings, r#"{not json"#).expect("write malformed settings");
+        assert!(!read_xtts_enabled(&settings));
+    }
+
+    #[test]
+    fn xtts_persists_roundtrip_and_keeps_other_settings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let settings = dir.path().join("settings.json");
+        std::fs::write(&settings, r#"{"theme": "Gentle", "ttsKokoro": false}"#)
+            .expect("write settings");
+
+        let xtts = AtomicBool::new(false);
+        persist_at(&xtts, XTTS_KEY, true, Some(&settings));
+        assert!(xtts.load(Ordering::Acquire));
+        assert!(read_xtts_enabled(&settings));
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).expect("read settings"))
+                .expect("parse settings");
+        assert_eq!(saved["theme"], "Gentle");
+        assert_eq!(saved["ttsKokoro"], false);
+
+        persist_at(&xtts, XTTS_KEY, false, Some(&settings));
+        assert!(!xtts.load(Ordering::Acquire));
+        assert!(!read_xtts_enabled(&settings));
+    }
+
+    #[test]
+    fn xtts_voice_reads_only_a_non_empty_string_setting() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let settings = dir.path().join("settings.json");
+        assert_eq!(read_xtts_voice(&settings), None);
+
+        std::fs::write(&settings, r#"{"ttsXttsVoice": 7}"#).expect("write settings");
+        assert_eq!(read_xtts_voice(&settings), None);
+
+        std::fs::write(&settings, r#"{"ttsXttsVoice": "  rem  "}"#).expect("write settings");
+        assert_eq!(read_xtts_voice(&settings).as_deref(), Some("rem"));
+
+        std::fs::write(&settings, r#"{"ttsXttsVoice": "   "}"#).expect("write settings");
+        assert_eq!(read_xtts_voice(&settings), None);
+
+        std::fs::write(&settings, r#"{not json"#).expect("write malformed settings");
+        assert_eq!(read_xtts_voice(&settings), None);
     }
 }

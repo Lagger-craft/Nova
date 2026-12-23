@@ -17,10 +17,10 @@ stream, token-efficient).
 
 | ID | S# | route | commit |
 | --- | --- | --- | --- |
-| T1 | S1,S2,S4 | worker | — |
-| T2 | S1,S3 | worker | — |
-| T3 | S5 | worker | — |
-| T4 | S1-S5 | parent (fmt/clippy/test/check-locales + live Hyprland test) | — |
+| T1 | S1,S2,S4 | worker | d2269e41 |
+| T2 | S1,S3 | worker | d2269e41 |
+| T3 | S5 | worker | d2269e41 |
+| T4 | S1-S5 | parent (fmt/clippy/test/check-locales + live Hyprland test) | d2269e41 |
 
 - T1 — Core + tool path: optional `output` field on `Op::Screenshot` and its parser (`crates/core/src/screen.rs`), Wayland grim capture + monitor listing via `hyprctl` in `crates/app/src/features/screen/linux.rs`, dispatch in `screen/cli.rs`, and the `screenshot` op schema/param in `screen/gentle-screen.ts`. X11 path unchanged.
 - T2 — Share button: replace the dead toggle in `crates/app/src/features/session/view/character_main.rs` with capture-primary-monitor → attach image to the composer (follow the existing attachment path in the session feature); read `screenOutput` from `settings.json` (`themes::read_key`), default = first `hyprctl monitors -j` output; banner kept.
@@ -34,3 +34,5 @@ stream, token-efficient).
 - L3 (evidence, explorer): the share button is a local bool with no consumer (`character_main.rs:32-40,226-274`); the `screen` tool is one-shot only and X11-only (`screen/linux.rs:29-34,106-118`; tool schema `gentle-screen.ts:12,35-38`); no monitor field exists anywhere (`core/screen.rs:36-48`); no grim/PipeWire/portal capture in `crates/`; machine is Hyprland/Wayland with grim+slurp+hyprctl installed and 3 monitors (DP-1 LG 2560×1080, DP-2, HDMI-A-1); `grim -o DP-1` verified working 2026-12-22.
 - L4 (decision): capture under demanda, never a stream (token cost was the user's explicit concern).
 - L5 (user, verbatim): "las screenshots tengo que hacerlo manual por mensaje" → field-used and accepted: one capture per explicit Share click IS the token-efficient design (L4) — no auto-capture added. Known gap parked for later: the Share button lives only in `CharacterMainView` (empty state, `character_main.rs:392`); an active session has no Share control, so mid-conversation captures rely on OS screenshot + paste. Future options (not scheduled): Share inside the session composer/island, a global hotkey, or an explicit per-message auto-capture mode (costs one image per message).
+
+- L6 (evidence): shipped as commit `d2269e41` (feat(screen): wayland screenshot with monitor selection and share-to-first-message); all four tasks complete — fmt/clippy/test/check-locales green and field-verified by the user (L5).

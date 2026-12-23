@@ -20,11 +20,11 @@ free, 31 GB RAM, 16 cores.
 
 | ID | S# | route | commit |
 | --- | --- | --- | --- |
-| T1 | S6 | parent (background bash) | — |
+| T1 | S6 | parent (background bash) | d1a7f69f |
 | T2 | S3 | user (supplies reference clips) | — |
-| T3 | S1,S4 | worker | — |
-| T4 | S5,S1 | worker | — |
-| T5 | S2,S7 | worker (tests + checks) | — |
+| T3 | S1,S4 | worker | d1a7f69f |
+| T4 | S5,S1 | worker | d1a7f69f |
+| T5 | S2,S7 | worker (tests + checks) | d1a7f69f |
 | T6 | S1-S7 | parent (fmt/clippy/test/check-locales + live test) | — |
 
 - T1 — Spike (background): install uv → `~/.local/bin`; `uv venv --python 3.11 ~/.local/share/nova-tts/venv`; install `torch` (ROCm wheel) + `coqui-tts`; verify `torch.backends.hip.is_available()` + device name; espeak-ng reference wav → load `tts_models/multilingual/multi-dataset/xtts_v2` → synthesize a 3 s Spanish clip; print wall time and VRAM used. Report exact numbers; STOP on failure.
@@ -46,3 +46,5 @@ free, 31 GB RAM, 16 cores.
 - L8 (user decision, verbatim answer): "Modo lento, opt-in" — Local XTTS ships as opt-in slow mode (default OFF per S5); Kokoro/ElevenLabs remain the conversational path. T3 requires sentence-chunked synthesis with generous timeouts (≥90 s); true first-packet streaming playback is a later optimization, not part of T3.
 - L9 (T6 live evidence, 2026-12-22, test `real_spawn_synthesis_and_reuse_via_the_rust_path`): the full Rust path works end-to-end — cold `spawn_server()` 20.6 s (script install + venv python + model load), `synthesize()` 9.8 s for 1.53 s of audio (**RTF 6.44 with Elden Ring running** vs 3.59 idle — GPU contention makes slow mode ~1.8x slower while gaming), pid-reuse second spawn 0.02 s ✓, cleanup kills the server. VRAM with game + XTTS: 7496→7711 MB of 8192 MB — works without OOM but nearly saturated; long sessions with heavier games may need XTTS off. Checks green: fmt, clippy -D warnings, 2949 tests 0 failed, locales 3785 keys.
 - L10 (user, verbatim): "Sobre el tema de las voces esta mas o menos bien. Ya mas adelante se puede mejorar si esque hay manera." → accepted as-is; **T2 (character reference clips) deferred by the user**. Improvement paths parked (not scheduled): (a) newer torch/ROCm so fp16 runs on gfx1102 — the crash matrix in L7 is the speed blocker, RTF 3.59→likely <1 if fp16 works; (b) sentence-streamed playback (first sentence plays while the rest synthesizes); (c) ElevenLabs voice design/clone as fast cloud character voice (already paid); (d) re-test MIOpen/hipBLASLt gfx1102 support on a future ROCm. T6's character-voice listen test stays blocked on T2; everything else in T6 is verified (L9).
+
+- L11 (evidence): shipped as commit `d1a7f69f` (feat(voice): opt-in local XTTS provider with failover); T3/T4/T5 complete (checks green, Rust path live-verified in L9), T1 evidence in L6-L9, T2 deferred (L10) and T6 blocked on it.

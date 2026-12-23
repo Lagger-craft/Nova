@@ -38,7 +38,7 @@ export default function gentleScreen(pi: ExtensionAPI) {
 		description:
 			"Launch a desktop app, look at its windows and use it, to check what you built. " +
 			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app names the app when the command hands off, e.g. ['open', '-a', 'Calculator'] with app 'Calculator'). " +
-			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid} shows you a window (or the whole screen with none). " +
+			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid | output} shows you a window (or the whole screen with none); output names a Wayland monitor to capture alone, e.g. DP-1. " +
 			"click {window, x, y, button?, count?}, type {window, text}, key {window, keys: 'enter', 'cmd+s', 'ctrl+shift+tab'}, scroll {window, dy, x?, y?}: x and y are pixels of that window's screenshot. " +
 			"quit {pid} stops an app you launched. Input only reaches apps launched with this tool, never the user's own. Take a screenshot after each step to check it.",
 		parameters: Type.Object({
@@ -49,6 +49,7 @@ export default function gentleScreen(pi: ExtensionAPI) {
 			wait: Type.Optional(Type.Number({ description: "launch: seconds to wait for a window (20)" })),
 			pid: Type.Optional(Type.Number()),
 			window: Type.Optional(Type.Number({ description: "A window id from windows or launch" })),
+			output: Type.Optional(Type.String({ description: "screenshot: monitor output name, e.g. DP-1 (Wayland only)" })),
 			x: Type.Optional(Type.Number()),
 			y: Type.Optional(Type.Number()),
 			button: Type.Optional(StringEnum(["left", "right", "middle"])),

@@ -34,7 +34,8 @@ pub enum Op {
         wait: Option<f64>,
     },
     /// A PNG of a window (by id), of an app's or a process's front window,
-    /// or of the whole screen when none is named. Its pixels are the
+    /// or of the whole screen when none is named. `output` names a monitor
+    /// on Wayland (e.g. `DP-1`), capturing only it. Its pixels are the
     /// window's coordinates for `click`.
     Screenshot {
         #[serde(default)]
@@ -43,6 +44,8 @@ pub enum Op {
         app: Option<String>,
         #[serde(default)]
         pid: Option<u32>,
+        #[serde(default)]
+        output: Option<String>,
     },
     /// Click at `x`, `y` in the window (its screenshot's pixels).
     Click {
@@ -258,7 +261,7 @@ gentle-screen: launch desktop apps, look at their windows and use them
 
   gentle-screen launch [--app NAME] [--wait S] [--cwd DIR] -- <command…>
   gentle-screen windows [--app NAME] [--pid N]
-  gentle-screen screenshot [--window ID | --app NAME | --pid N]   (the whole screen without one)
+  gentle-screen screenshot [--window ID | --app NAME | --pid N] [--output NAME]   (whole screen without; --output a Wayland monitor, e.g. DP-1)
   gentle-screen click <window> <x> <y> [--right] [--double]
   gentle-screen type <window> <text>
   gentle-screen key <window> <keys>        enter, cmd+s, ctrl+shift+tab (several, spaced)
@@ -279,7 +282,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
     let mut words: Vec<&str> = Vec::new();
     let mut flags: Vec<(&str, Option<&str>)> = Vec::new();
     let valued = [
-        "--app", "--pid", "--window", "--wait", "--cwd", "--at", "--json",
+        "--app", "--pid", "--window", "--wait", "--cwd", "--at", "--output", "--json",
     ];
     let mut i = 0;
     while i < args.len() {
@@ -343,6 +346,7 @@ pub fn parse_args(args: &[String]) -> Result<Op, String> {
                 .transpose()?,
             app: flag("--app").map(str::to_string),
             pid: pid(flag("--pid"))?,
+            output: flag("--output").map(str::to_string),
         }),
         "click" => Ok(Op::Click {
             window: window()?,
@@ -455,7 +459,44 @@ mod tests {
             Op::Screenshot {
                 window: None,
                 app: Some("Safari".into()),
-                pid: None
+                pid: None,
+                output: None
+            }
+        );
+        assert_eq!(
+            parse_args(&args("screenshot --output DP-1")).unwrap(),
+            Op::Screenshot {
+                window: None,
+                app: None,
+                pid: None,
+                output: Some("DP-1".into())
+            }
+        );
+        assert_eq!(
+            parse_args(&args("screenshot")).unwrap(),
+            Op::Screenshot {
+                window: None,
+                app: None,
+                pid: None,
+                output: None
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Op>(r#"{"op":"screenshot"}"#).unwrap(),
+            Op::Screenshot {
+                window: None,
+                app: None,
+                pid: None,
+                output: None
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Op>(r#"{"op":"screenshot","output":"DP-1"}"#).unwrap(),
+            Op::Screenshot {
+                window: None,
+                app: None,
+                pid: None,
+                output: Some("DP-1".into())
             }
         );
         assert!(parse_args(&args("click notanid 1 2")).is_err());

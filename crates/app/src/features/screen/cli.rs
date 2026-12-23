@@ -54,9 +54,14 @@ fn answer(op: Op) -> Result<Value, Value> {
             app.as_deref(),
             wait.unwrap_or(20.),
         ),
-        Op::Screenshot { window, app, pid } => {
+        Op::Screenshot {
+            window,
+            app,
+            pid,
+            output,
+        } => {
             if window.is_none() && app.is_none() && pid.is_none() {
-                let png = native::capture_screen().map_err(|e| error("failed", e))?;
+                let png = capture_screen(output.as_deref()).map_err(|e| error("failed", e))?;
                 return save(&png, None);
             }
             let list = windows()?;
@@ -81,6 +86,19 @@ fn answer(op: Op) -> Result<Value, Value> {
             Ok(ok(json!({ "quit": pid })))
         }
         input => drive(&launched, input),
+    }
+}
+
+/// A PNG of the whole screen, or of monitor `output` on Linux Wayland.
+fn capture_screen(output: Option<&str>) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        native::capture_screen(output)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = output;
+        native::capture_screen()
     }
 }
 

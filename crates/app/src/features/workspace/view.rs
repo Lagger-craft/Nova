@@ -1037,6 +1037,21 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// The agent conversation for the first message typed in the character
+    /// view: reuse an open agent, else open a new tab and return its session.
+    pub(crate) fn open_character_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SessionView>> {
+        if let Some(session) = self.active_session() {
+            return Some(session);
+        }
+        let root = self.root();
+        self.open_tab(PaneKind::Agent, root, None, None, window, cx);
+        self.active_session()
+    }
+
     pub(super) fn render_body(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match self.tab() {
             Some(tab) => match tab.built_tree() {
@@ -1058,7 +1073,8 @@ impl Workspace {
                 let view = match &self.character_main {
                     Some(view) => view.clone(),
                     None => {
-                        let view = cx.new(CharacterMainView::new);
+                        let workspace = cx.entity().downgrade();
+                        let view = cx.new(|cx| CharacterMainView::new(cx, workspace));
                         self.character_main = Some(view.clone());
                         view
                     }

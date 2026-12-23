@@ -286,6 +286,39 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Seed a just-opened conversation with the first message from the
+    /// character view and its screen captures: the images wait in the composer
+    /// strip and the text is queued so both go out in that first prompt once
+    /// the backend is ready.
+    pub(super) fn start_character_prompt(
+        &mut self,
+        text: String,
+        images: Vec<attachments::Attachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for image in images {
+            if self
+                .attachments
+                .iter()
+                .all(|existing| existing.key != image.key)
+            {
+                self.attachments.push(image);
+            }
+        }
+        if !self.backend.started {
+            self.ensure_started(window, cx);
+        }
+        if self.link().is_some() {
+            self.run_text(text, cx);
+        } else {
+            self.backend.pending_prompt = Some(text);
+        }
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
     /// Text from outside the composer (`-p`, a later launch's prompt): runs
     /// the way typing it would, `!` shell commands included.
     pub(super) fn run_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -294,7 +327,17 @@ impl SessionView {
                 self.run_shell(command, cx);
                 cx.notify();
             }
-            None => self.run_prompt(text, cx),
+            None if self.attachments.is_empty() => self.run_prompt(text, cx),
+            None => {
+                if self.fork_pending {
+                    let waiting = language::text(cx, "session.submit.fork_pending");
+                    self.note(waiting, cx);
+                } else if !self.intercept(&text, cx) {
+                    let images = std::mem::take(&mut self.attachments);
+                    self.send_prompt_with(text, images, cx);
+                }
+                cx.notify();
+            }
         }
     }
 

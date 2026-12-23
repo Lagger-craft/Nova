@@ -1,6 +1,8 @@
-//! `gentle-screen` on Linux: X11 (or XWayland) through x11rb. Windows are
-//! the window manager's client list, captures are the root window's pixels
-//! under a window (what a compositor shows), and input is XTEST.
+//! `gentle-screen` on Linux: Wayland (Hyprland) whole-screen captures
+//! through `grim`, and X11 (or XWayland) through x11rb for windows,
+//! captures and input. Windows are the window manager's client list, X11
+//! captures are the root window's pixels under a window (what a compositor
+//! shows), and input is XTEST.
 
 use std::io::Cursor;
 use std::time::Duration;
@@ -236,15 +238,114 @@ pub fn windows() -> Result<Vec<Window>, String> {
     Ok(found)
 }
 
-/// A PNG of what the screen shows where `w` is.
+/// A PNG of what the X11 screen shows where `w` is. Wayland window capture
+/// through XWayland sees only XWayland's surfaces and is out of scope.
 pub fn capture_window(w: &Window) -> Result<Vec<u8>, String> {
     connect()?.capture(w.x, w.y, w.width, w.height)
 }
 
-/// A PNG of the whole screen.
-pub fn capture_screen() -> Result<Vec<u8>, String> {
+/// A PNG of the whole screen, or only monitor `output` (e.g. `DP-1`) at its
+/// native size on Wayland. X11 ignores `output` and captures the root window.
+pub fn capture_screen(output: Option<&str>) -> Result<Vec<u8>, String> {
+    if wayland_session() {
+        return wayland_capture(output);
+    }
     let d = connect()?;
     d.capture(0., 0., f64::from(d.width), f64::from(d.height))
+}
+
+/// Whether this is a Wayland session (Hyprland here), not X11/XWayland.
+fn wayland_session() -> bool {
+    let nonempty = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    nonempty("WAYLAND_DISPLAY")
+        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind.eq_ignore_ascii_case("wayland"))
+}
+
+/// A PNG from `grim`: the whole desktop without `output`, or only the named
+/// monitor at its native size with it.
+fn wayland_capture(output: Option<&str>) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let path = std::env::temp_dir().join(format!(
+        "gentle-screen-grim-{}-{stamp}.png",
+        std::process::id()
+    ));
+    let mut command = Command::new("grim");
+    if let Some(output) = output {
+        command.arg("-o").arg(output);
+    }
+    command
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "wayland screenshot needs grim (install grim)".to_string()
+        } else {
+            format!("couldn't start grim: {error}")
+        }
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&path);
+                return Err("grim did not finish in 10 s".into());
+            }
+        }
+    };
+    if !status.success() {
+        let mut reason = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut reason);
+        }
+        let _ = std::fs::remove_file(&path);
+        let reason = reason.trim();
+        let mut message = if reason.is_empty() {
+            format!("grim failed ({status})")
+        } else {
+            format!("grim failed: {reason}")
+        };
+        let monitors = hyprland_monitors();
+        if !monitors.is_empty() {
+            message.push_str(&format!(" (monitors: {})", monitors.join(", ")));
+        }
+        return Err(message);
+    }
+    let png = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    png.map_err(|error| format!("grim gave no picture: {error}"))
+}
+
+/// Output names Hyprland lists (`hyprctl monitors -j`), empty elsewhere.
+fn hyprland_monitors() -> Vec<String> {
+    use std::process::Stdio;
+
+    let mut command = pi_rpc::command("hyprctl");
+    command
+        .args(["monitors", "-j"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let Some((true, text)) = pi_rpc::output_within(&mut command, Duration::from_secs(2)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<serde_json::Value>>(&text)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|monitor| monitor.get("name")?.as_str().map(str::to_string))
+        .collect()
 }
 
 /// A process's parent, from `/proc/<pid>/stat`.

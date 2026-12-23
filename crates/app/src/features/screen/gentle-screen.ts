@@ -1,4 +1,5 @@
-// Nova: the `screen` tool. Agents launch desktop apps, look at
+// Nova: the `screen` tool. Agents capture the user's screen on request
+// (whole screen, one monitor, or a window) and launch desktop apps, look at
 // their windows and use them, through `gentle-screen` (the app's command);
 // a screenshot comes back as an image the conversation shows. Input only
 // reaches apps this tool launched. Written by the app; edits here are
@@ -12,7 +13,7 @@ import { promises as fs } from "node:fs";
 // The app's executable, filled in when the app writes this file.
 const APP = __GENTLE_APP__;
 
-const OPS = ["launch", "windows", "screenshot", "click", "type", "key", "scroll", "quit"];
+const OPS = ["screenshot", "launch", "windows", "click", "type", "key", "scroll", "quit"];
 
 type Json = Record<string, unknown>;
 
@@ -36,9 +37,8 @@ export default function gentleScreen(pi: ExtensionAPI) {
 		name: "screen",
 		label: "Screen",
 		description:
-			"Launch a desktop app, look at its windows and use it, to check what you built. " +
-			"launch {command: [program, ...args], app?, cwd?, wait?} starts it and answers its first window (app names the app when the command hands off, e.g. ['open', '-a', 'Calculator'] with app 'Calculator'). " +
-			"windows {app?, pid?} lists windows (frontmost first). screenshot {window | app | pid | output} shows you a window (or the whole screen with none); output names a Wayland monitor to capture alone, e.g. DP-1. " +
+			"Take a screenshot whenever the user asks to see, capture, or share their screen (spoken or typed): screenshot {} shows the whole screen, screenshot {output} shows one monitor alone (a Wayland output name, e.g. DP-1), screenshot {window | app | pid} shows one app's window (X11/XWayland windows only; on Wayland prefer the screen or a monitor). " +
+			"The tool also launches and drives desktop apps to check what you built: launch {command: [program, ...args], app?, cwd?, wait?} starts one and answers its first window (the app names it when the command hands off, e.g. ['open', '-a', 'Calculator'] with app 'Calculator'); windows {app?, pid?} lists windows (frontmost first). " +
 			"click {window, x, y, button?, count?}, type {window, text}, key {window, keys: 'enter', 'cmd+s', 'ctrl+shift+tab'}, scroll {window, dy, x?, y?}: x and y are pixels of that window's screenshot. " +
 			"quit {pid} stops an app you launched. Input only reaches apps launched with this tool, never the user's own. Take a screenshot after each step to check it.",
 		parameters: Type.Object({

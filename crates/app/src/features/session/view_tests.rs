@@ -7275,32 +7275,43 @@ fn dictation_submits_through_the_normal_submit_path(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&tab.view, cx), "keep me");
 }
 
-/// S2: a voice prompt goes through the same submit path and owes its reply
-/// to voice (so `speak_answer` speaks it in Assistant mode); an empty
-/// transcript owes nothing.
+/// S2: a voice prompt owes its reply to voice only when it starts an agent
+/// turn: an empty transcript and a builtin (which opens a screen) owe
+/// nothing, so the next typed reply stays unspoken.
 #[gpui::test]
-fn voice_prompt_owes_its_reply_to_voice(cx: &mut TestAppContext) {
+fn voice_prompt_owes_its_reply_only_for_a_real_turn(cx: &mut TestAppContext) {
     let (tab, cx) = slash_tab(&[], cx);
     tab.view.update_in(cx, |view, window, cx| {
         view.submit_voice_prompt("   ", window, cx);
-        assert!(!view.voice_reply_due, "an empty transcript owes nothing");
+        assert!(!view.voice_reply_due, "an empty transcript starts no turn");
     });
     tab.view.update_in(cx, |view, window, cx| {
         view.submit_voice_prompt("  /model  ", window, cx);
+        assert!(
+            !view.voice_reply_due,
+            "a builtin starts no turn: its next typed reply must stay unspoken"
+        );
+    });
+    assert_eq!(tab.opened(), vec![Screen::Model]);
+}
+
+/// S2 (unix): a voice prompt the agent really receives arms the debt, so its
+/// answer is spoken even in Assistant mode.
+#[cfg(unix)]
+#[gpui::test]
+fn voice_prompt_that_reaches_the_agent_arms_the_spoken_reply(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    let _backend = Backend::start(&tab.view, cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.submit_voice_prompt("toma una captura", window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(
-        tab.opened(),
-        vec![Screen::Model],
-        "the same submit path as typing"
-    );
     tab.view.read_with(cx, |view, _| {
         assert!(
             view.voice_reply_due,
             "the agent's reply to this prompt must be spoken"
         );
     });
-    assert_eq!(composer_text(&tab.view, cx), "");
 }
 
 /// A finished voice round lands as a user message and an assistant reply,

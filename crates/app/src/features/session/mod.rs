@@ -224,8 +224,8 @@ pub struct SessionView {
     /// While a parallel assistant's synthetic turn is injected, its synthetic
     /// assistant item must not be spoken again by the session speech path.
     suppress_voice_speech: bool,
-    /// The prompt that produced the next finished reply was dictated into
-    /// the microphone: that reply is spoken even in Assistant mode (S2).
+    /// Armed when a voice-submitted prompt starts an agent turn: its reply
+    /// is spoken even in Assistant mode (S2); a builtin never arms it.
     voice_reply_due: bool,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,

@@ -49,6 +49,8 @@ impl SessionView {
     /// user's own attachments are judged first, then the disk (off the UI
     /// thread), then the backend.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The voice debt dies with this press; `send` re-arms it only for a real turn.
+        let voice = std::mem::take(&mut self.voice_reply_due);
         if self.fork_pending {
             let waiting = language::text(cx, "session.submit.fork_pending");
             self.note(waiting, cx);
@@ -134,9 +136,9 @@ impl SessionView {
         // An attached file is checked against the disk first, off the UI
         // thread: a path on an unresponsive mount must not stall this frame.
         if files {
-            self.check_files_then_send(window, cx);
+            self.check_files_then_send(voice, window, cx);
         } else {
-            self.send(window, cx);
+            self.send(voice, window, cx);
         }
     }
 
@@ -148,7 +150,7 @@ impl SessionView {
     /// attached, another file dropped — sends nothing: that press is over and
     /// another Enter starts the check again. A second Enter while the check
     /// is in flight starts nothing, so one press sends once.
-    fn check_files_then_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn check_files_then_send(&mut self, voice: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.checking_files {
             return;
         }
@@ -190,7 +192,7 @@ impl SessionView {
                     ready,
                     &wording,
                 ) {
-                    AfterCheck::Send => this.send(window, cx),
+                    AfterCheck::Send => this.send(voice, window, cx),
                     AfterCheck::Warn(message) => this.warn(message, window, cx),
                     AfterCheck::Abort => {}
                 }
@@ -228,7 +230,7 @@ impl SessionView {
     /// their attachments go to the agent. Reads the composer again, so what it
     /// sends is what is on screen, which [`after_check`] guarantees is what the
     /// press asked for.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, voice: bool, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.composer.read(cx).value().trim().to_string();
         let shell = typed.starts_with('!');
         let text = attachments::expand(&typed, &self.pasted);
@@ -260,6 +262,7 @@ impl SessionView {
         let files = std::mem::take(&mut self.files);
         // What the prompt says: the text, then where the agent reads the files.
         let message = self.prompt_message(&text, &files);
+        self.voice_reply_due |= voice;
         self.send_prompt_with(message, images, cx);
         cx.notify();
     }
@@ -287,7 +290,8 @@ impl SessionView {
     }
 
     /// Submit a voice transcription and owe its answer to voice: the next
-    /// finished reply of this prompt is spoken even in Assistant mode (S2).
+    /// finished reply of this prompt is spoken even in Assistant mode (S2),
+    /// armed only when the press reaches the agent (a builtin owes nothing).
     /// The text itself goes through [`Self::submit_dictation`] unchanged.
     pub fn submit_voice_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !text.trim().is_empty() {

@@ -59,8 +59,9 @@ pub enum VoiceOutcome {
         user: String,
         reply: String,
     },
-    /// In dictate mode the transcript goes to the session recorded at start.
-    Dictate {
+    /// The transcript goes to the session recorded at start; that session's
+    /// agent (its tools, its vision) answers.
+    Prompt {
         session: u64,
         text: String,
     },
@@ -400,8 +401,8 @@ fn run_round(recorder: stt::Recorder, target: VoiceTarget) {
     if let Ok(mut slot) = LAST_TRANSCRIPT.lock() {
         *slot = Some(prompt.clone());
     }
-    if let Some(outcome) = dictate_outcome(target, prompt.clone()) {
-        eprintln!("nova: dictate: {prompt}");
+    if let Some(outcome) = session_outcome(target, prompt.clone()) {
+        eprintln!("nova: voice prompt to the session's agent: {prompt}");
         publish(outcome);
         return;
     }
@@ -446,14 +447,14 @@ fn prompt(text: String) -> Result<String, VoiceOutcome> {
 }
 
 /// Where a transcribed recording goes, decided only from the snapshot taken
-/// at recording start (never from the currently active tab).
-fn dictate_outcome(target: VoiceTarget, prompt: String) -> Option<VoiceOutcome> {
-    target
-        .dictate_session()
-        .map(|session| VoiceOutcome::Dictate {
-            session,
-            text: prompt,
-        })
+/// at recording start (never from the currently active tab): with a live
+/// session its agent answers in either mode; without one the round runs the
+/// local assistant (S1).
+fn session_outcome(target: VoiceTarget, prompt: String) -> Option<VoiceOutcome> {
+    target.session_prompt().map(|session| VoiceOutcome::Prompt {
+        session,
+        text: prompt,
+    })
 }
 
 /// The round's result: the turn to inject, or the notice for a reply the
@@ -583,8 +584,6 @@ fn start_vad_loop() {
 mod tests {
     use std::sync::atomic::AtomicBool;
 
-    use gentle_core::voice::VoiceMode;
-
     use super::*;
 
     #[test]
@@ -676,29 +675,23 @@ mod tests {
     }
 
     #[test]
-    fn a_dictation_outcome_carries_the_recorded_session_and_mode() {
-        let recorded = crate::features::voice::VoiceTarget::for_session(42, VoiceMode::Dictate);
+    fn a_session_outcome_carries_the_recorded_session() {
+        let recorded = crate::features::voice::VoiceTarget::for_session(42);
         assert_eq!(
-            dictate_outcome(recorded, "abre el archivo".into()),
-            Some(VoiceOutcome::Dictate {
+            session_outcome(recorded, "abre el archivo".into()),
+            Some(VoiceOutcome::Prompt {
                 session: 42,
                 text: "abre el archivo".into(),
-            })
+            }),
+            "the recording reaches the session's agent whatever the mode"
         );
         assert_eq!(
-            dictate_outcome(
-                crate::features::voice::VoiceTarget::for_session(42, VoiceMode::Assistant),
-                "texto".into(),
-            ),
-            None,
-            "an assistant-mode recording never becomes dictation"
-        );
-        assert_eq!(
-            dictate_outcome(
+            session_outcome(
                 crate::features::voice::VoiceTarget::default(),
                 "texto".into()
             ),
-            None
+            None,
+            "without a session the round falls back to the local assistant"
         );
     }
 

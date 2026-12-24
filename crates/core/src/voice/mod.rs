@@ -471,15 +471,16 @@ pub fn vad_wav(wav: &Path, threshold: f32) -> Result<bool, VoiceError> {
     Ok(vad_energy(&samples, threshold))
 }
 
-/// How the voice hotkey reaches the conversation for one session.
+/// How the voice hotkey reaches the conversation for one session. In both
+/// modes a live session's agent answers; the mode decides what is spoken.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VoiceMode {
-    /// The existing local voice round: transcribe, ask the configured LLM
-    /// directly, and inject the turn into the conversation.
+    /// Only the reply owed to the microphone's prompt is spoken; without a
+    /// live session the round falls back to the local assistant (default).
     #[default]
     Assistant,
-    /// Dictation into the active agent session: the transcript is submitted
-    /// like a typed prompt and the session's replies are spoken.
+    /// The transcript is submitted like a typed prompt and every finished
+    /// session reply is spoken, typed or said.
     Dictate,
 }
 
@@ -491,7 +492,8 @@ impl VoiceMode {
         }
     }
 
-    /// Whether completed replies of the agent session are spoken.
+    /// Whether every completed reply of the agent session is spoken; a reply
+    /// owed to a spoken prompt is spoken in either mode.
     pub const fn speaks_session_replies(self) -> bool {
         matches!(self, Self::Dictate)
     }
@@ -512,7 +514,8 @@ pub enum SpeechSkip {
     Disabled,
     /// The person is recording: current speech is suppressed/interrupted.
     Recording,
-    /// The parallel assistant's round speaks its own reply.
+    /// No spoken prompt asked for this reply and the mode does not speak
+    /// session replies: the parallel assistant's round speaks its own reply.
     ParallelMode,
     /// Only completed assistant messages are spoken.
     NotAssistant,
@@ -535,15 +538,16 @@ pub enum SpeechPlan {
 
 /// Pure when-to-speak rule for one completed transcript item.
 ///
-/// The live guards come first (TTS enabled, not recording, dictate mode), then
-/// the item is accepted only when it is a finished, error-free assistant
-/// message with plain text and no tool calls. Thinking and tool cards are
-/// never spoken; markdown/code-only messages count as empty via
-/// [`sanitize_for_speech`].
+/// The live guards come first (TTS enabled, not recording, and either the
+/// dictate mode or a reply owed to a spoken prompt), then the item is
+/// accepted only when it is a finished, error-free assistant message with
+/// plain text and no tool calls. Thinking and tool cards are never spoken;
+/// markdown/code-only messages count as empty via [`sanitize_for_speech`].
 pub fn plan_reply_speech(
     mode: VoiceMode,
     tts_enabled: bool,
     recording: bool,
+    voice_prompt: bool,
     item: &crate::transcript::Item,
 ) -> SpeechPlan {
     use crate::transcript::{Block, Item};
@@ -554,7 +558,7 @@ pub fn plan_reply_speech(
     if recording {
         return SpeechPlan::Skip(SpeechSkip::Recording);
     }
-    if !mode.speaks_session_replies() {
+    if !mode.speaks_session_replies() && !voice_prompt {
         return SpeechPlan::Skip(SpeechSkip::ParallelMode);
     }
     let Item::Assistant {

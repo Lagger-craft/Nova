@@ -286,6 +286,16 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Submit a voice transcription and owe its answer to voice: the next
+    /// finished reply of this prompt is spoken even in Assistant mode (S2).
+    /// The text itself goes through [`Self::submit_dictation`] unchanged.
+    pub fn submit_voice_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !text.trim().is_empty() {
+            self.voice_reply_due = true;
+        }
+        self.submit_dictation(text, window, cx);
+    }
+
     /// Seed a just-opened conversation with the first message from the
     /// character view and its screen captures: the images wait in the composer
     /// strip and the text is queued so both go out in that first prompt once

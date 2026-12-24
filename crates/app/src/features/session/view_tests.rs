@@ -7222,20 +7222,13 @@ fn a_snapshot_of_another_conversation_resets_the_view(cx: &mut TestAppContext) {
 /// S3/F-A: the recording snapshots its target session identity and mode, and
 /// later delivery resolves that exact session even if the mode changes.
 #[gpui::test]
-fn voice_target_snapshot_tracks_session_identity_and_mode(cx: &mut TestAppContext) {
-    use gentle_core::voice::VoiceMode;
-
-    let (view, cx) = tab(cx);
-    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
-    let target = cx
-        .cx
-        .update(|cx| crate::features::session::snapshot_voice_target(Some(&view), cx));
+fn voice_target_snapshot_tracks_session_identity(cx: &mut TestAppContext) {
+    let (view, _cx) = tab(cx);
+    let target = crate::features::session::snapshot_voice_target(Some(&view));
     assert_eq!(target.session, Some(view.entity_id().as_u64()));
-    assert_eq!(target.mode, VoiceMode::Dictate);
 
-    // A later mode change or tab switch does not mutate the recorded snapshot.
-    view.update(cx, |view, cx| view.toggle_voice_mode(cx));
-    assert_eq!(target.mode, VoiceMode::Dictate);
+    // The recorded identity keeps resolving to the same tab; a session that
+    // closed stops resolving.
     let resolved = crate::features::session::voice_session_by_id(target.session.unwrap())
         .expect("the recorded session is still alive");
     assert_eq!(resolved.entity_id(), view.entity_id());
@@ -7250,15 +7243,15 @@ fn voice_mode_defaults_to_parallel_assistant_and_toggles(cx: &mut TestAppContext
 
     let (view, cx) = tab(cx);
     view.read_with(cx, |view, _| {
-        assert_eq!(view.voice_mode(), VoiceMode::Assistant)
+        assert_eq!(view.voice_mode, VoiceMode::Assistant)
     });
     view.update(cx, |view, cx| view.toggle_voice_mode(cx));
     view.read_with(cx, |view, _| {
-        assert_eq!(view.voice_mode(), VoiceMode::Dictate)
+        assert_eq!(view.voice_mode, VoiceMode::Dictate)
     });
     view.update(cx, |view, cx| view.toggle_voice_mode(cx));
     view.read_with(cx, |view, _| {
-        assert_eq!(view.voice_mode(), VoiceMode::Assistant)
+        assert_eq!(view.voice_mode, VoiceMode::Assistant)
     });
 }
 
@@ -7280,6 +7273,34 @@ fn dictation_submits_through_the_normal_submit_path(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(composer_text(&tab.view, cx), "keep me");
+}
+
+/// S2: a voice prompt goes through the same submit path and owes its reply
+/// to voice (so `speak_answer` speaks it in Assistant mode); an empty
+/// transcript owes nothing.
+#[gpui::test]
+fn voice_prompt_owes_its_reply_to_voice(cx: &mut TestAppContext) {
+    let (tab, cx) = slash_tab(&[], cx);
+    tab.view.update_in(cx, |view, window, cx| {
+        view.submit_voice_prompt("   ", window, cx);
+        assert!(!view.voice_reply_due, "an empty transcript owes nothing");
+    });
+    tab.view.update_in(cx, |view, window, cx| {
+        view.submit_voice_prompt("  /model  ", window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        tab.opened(),
+        vec![Screen::Model],
+        "the same submit path as typing"
+    );
+    tab.view.read_with(cx, |view, _| {
+        assert!(
+            view.voice_reply_due,
+            "the agent's reply to this prompt must be spoken"
+        );
+    });
+    assert_eq!(composer_text(&tab.view, cx), "");
 }
 
 /// A finished voice round lands as a user message and an assistant reply,

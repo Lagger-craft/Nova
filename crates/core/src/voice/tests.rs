@@ -225,7 +225,7 @@ fn reply_speech_speaks_only_plain_finished_assistant_text() {
         Block::Text("Listo: **implementado** y probado.".into()),
     ]);
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, true, false, &spoken),
+        plan_reply_speech(VoiceMode::Dictate, true, false, false, &spoken),
         SpeechPlan::Speak("Listo: **implementado** y probado.".to_string())
     );
 
@@ -234,7 +234,7 @@ fn reply_speech_speaks_only_plain_finished_assistant_text() {
         Block::Text("Segunda línea.".into()),
     ]);
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, true, false, &two_blocks),
+        plan_reply_speech(VoiceMode::Dictate, true, false, false, &two_blocks),
         SpeechPlan::Speak("Primera línea.\nSegunda línea.".to_string())
     );
 }
@@ -270,7 +270,7 @@ fn reply_speech_skips_noise_streaming_errors_and_empty_text() {
         (blank, SpeechSkip::Empty),
     ] {
         assert_eq!(
-            plan_reply_speech(VoiceMode::Dictate, true, false, &item),
+            plan_reply_speech(VoiceMode::Dictate, true, false, false, &item),
             SpeechPlan::Skip(reason),
             "{item:?}"
         );
@@ -287,13 +287,14 @@ fn reply_speech_skips_noise_streaming_errors_and_empty_text() {
         duration_ms: Some(1),
     };
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, true, false, &tool),
+        plan_reply_speech(VoiceMode::Dictate, true, false, false, &tool),
         SpeechPlan::Skip(SpeechSkip::NotAssistant)
     );
     assert_eq!(
         plan_reply_speech(
             VoiceMode::Dictate,
             true,
+            false,
             false,
             &Item::User {
                 text: "hola".into(),
@@ -310,22 +311,39 @@ fn reply_speech_respects_mode_tts_and_recording_interruption() {
 
     // Default/parallel assistant mode keeps its own round's speech path.
     assert_eq!(
-        plan_reply_speech(VoiceMode::Assistant, true, false, &reply),
+        plan_reply_speech(VoiceMode::Assistant, true, false, false, &reply),
         SpeechPlan::Skip(SpeechSkip::ParallelMode)
     );
     // Voice/TTS disabled: silent.
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, false, false, &reply),
+        plan_reply_speech(VoiceMode::Dictate, false, false, false, &reply),
         SpeechPlan::Skip(SpeechSkip::Disabled)
     );
     // Recording interrupts/suppresses speech even for a speakable reply.
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, true, true, &reply),
+        plan_reply_speech(VoiceMode::Dictate, true, true, false, &reply),
         SpeechPlan::Skip(SpeechSkip::Recording)
     );
     // Disabled wins over recording, both before item inspection.
     assert_eq!(
-        plan_reply_speech(VoiceMode::Dictate, false, true, &reply),
+        plan_reply_speech(VoiceMode::Dictate, false, true, false, &reply),
         SpeechPlan::Skip(SpeechSkip::Disabled)
+    );
+}
+
+#[test]
+fn reply_speech_speaks_the_reply_owed_to_a_spoken_prompt_in_assistant_mode() {
+    let reply = assistant(vec![crate::transcript::Block::Text("Listo.".into())]);
+
+    // The prompt came from the microphone: the agent's answer is spoken even
+    // in Assistant mode (the mode alone still keeps its own round quiet).
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Assistant, true, false, true, &reply),
+        SpeechPlan::Speak("Listo.".into())
+    );
+    // A typed reply in Assistant mode is still not spoken.
+    assert_eq!(
+        plan_reply_speech(VoiceMode::Assistant, true, false, false, &reply),
+        SpeechPlan::Skip(SpeechSkip::ParallelMode)
     );
 }

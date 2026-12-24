@@ -10,8 +10,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gentle_core::voice::VoiceMode;
-
 pub mod elevenlabs;
 pub mod espeak;
 pub mod kokoro;
@@ -23,29 +21,26 @@ pub mod tts;
 pub mod turn;
 pub mod xtts;
 
-/// Which session a recording belongs to, and the voice mode it had at the
-/// moment recording started (S3/F-A). Delivery uses this snapshot, never the
-/// currently active tab.
+/// Which session a recording belongs to, snapshotted at the moment recording
+/// started (S3/F-A). Delivery uses this snapshot, never the currently active
+/// tab; the voice mode lives on the session itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VoiceTarget {
     pub session: Option<u64>,
-    pub mode: VoiceMode,
 }
 
 impl VoiceTarget {
-    pub fn for_session(session: u64, mode: VoiceMode) -> Self {
+    pub fn for_session(session: u64) -> Self {
         Self {
             session: Some(session),
-            mode,
         }
     }
 
-    /// The recorded session to dictate into, only when the snapshot was
-    /// Dictate mode and had a live target.
-    pub fn dictate_session(self) -> Option<u64> {
-        (self.mode == VoiceMode::Dictate)
-            .then_some(self.session)
-            .flatten()
+    /// The session a recording's transcript is submitted to, in any mode:
+    /// with a live target that session's agent (its tools, its vision)
+    /// answers; without one the round falls back to the local assistant.
+    pub fn session_prompt(self) -> Option<u64> {
+        self.session
     }
 }
 
@@ -90,16 +85,16 @@ pub use kokoro::KokoroTTS;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gentle_core::voice::VoiceMode;
 
     #[test]
-    fn voice_target_snapshots_session_and_mode_and_only_dictates_when_both_say_so() {
-        let assistant = VoiceTarget::for_session(9, VoiceMode::Assistant);
-        assert_eq!(assistant.session, Some(9));
-        assert_eq!(assistant.mode, VoiceMode::Assistant);
-        assert_eq!(assistant.dictate_session(), None);
-        let dictate = VoiceTarget::for_session(9, VoiceMode::Dictate);
-        assert_eq!(dictate.dictate_session(), Some(9));
-        assert_eq!(VoiceTarget::default().dictate_session(), None);
+    fn voice_target_snapshots_the_session_and_routes_to_it_in_any_mode() {
+        let target = VoiceTarget::for_session(9);
+        assert_eq!(target.session, Some(9));
+        assert_eq!(
+            target.session_prompt(),
+            Some(9),
+            "the recording reaches the session's agent whatever the mode"
+        );
+        assert_eq!(VoiceTarget::default().session_prompt(), None);
     }
 }

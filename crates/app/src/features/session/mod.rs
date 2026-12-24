@@ -224,6 +224,9 @@ pub struct SessionView {
     /// While a parallel assistant's synthetic turn is injected, its synthetic
     /// assistant item must not be spoken again by the session speech path.
     suppress_voice_speech: bool,
+    /// The prompt that produced the next finished reply was dictated into
+    /// the microphone: that reply is spoken even in Assistant mode (S2).
+    voice_reply_due: bool,
     /// The composer has the keyboard: its border takes the accent.
     composer_focused: bool,
     /// When the composer last took the keyboard: its pulse plays for
@@ -372,11 +375,9 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
 }
 
-/// Snapshot the session identity and voice mode when recording starts (S3/F-A).
-pub(crate) fn snapshot_voice_target(
-    session: Option<&Entity<SessionView>>,
-    cx: &App,
-) -> VoiceTarget {
+/// Snapshot the session identity when recording starts (S3/F-A); the mode
+/// lives on the session and is read when the reply is spoken.
+pub(crate) fn snapshot_voice_target(session: Option<&Entity<SessionView>>) -> VoiceTarget {
     match session {
         Some(session) => {
             let id = session.entity_id().as_u64();
@@ -386,7 +387,7 @@ pub(crate) fn snapshot_voice_target(
                 sessions.retain(|_, weak| weak.upgrade().is_some());
                 sessions.insert(id, weak);
             });
-            VoiceTarget::for_session(id, session.read(cx).voice_mode())
+            VoiceTarget::for_session(id)
         }
         None => VoiceTarget::default(),
     }
@@ -604,6 +605,7 @@ impl SessionView {
             composer,
             voice_mode: VoiceMode::default(),
             suppress_voice_speech: false,
+            voice_reply_due: false,
             composer_focused: false,
             composer_pulse: None,
             kisses: Vec::new(),
@@ -677,12 +679,9 @@ impl SessionView {
         this
     }
 
-    /// This tab's voice mode (S3).
-    pub(crate) fn voice_mode(&self) -> VoiceMode {
-        self.voice_mode
-    }
-
-    /// Switch between the parallel assistant and dictating into this session.
+    /// Switch what the voice hotkey does in this tab: talk to this session's
+    /// agent (only the reply owed to the microphone is spoken) or dictate to
+    /// it (every reply is spoken).
     pub(crate) fn toggle_voice_mode(&mut self, cx: &mut Context<Self>) {
         self.voice_mode = self.voice_mode.toggled();
         cx.notify();

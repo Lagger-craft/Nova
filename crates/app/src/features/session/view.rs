@@ -1500,8 +1500,9 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Speak a finished session reply when this tab dictates to the agent
-    /// (S3). Pure rules in `gentle_core::voice::plan_reply_speech` decide
+    /// Speak a finished session reply when the person is owed it (S2): the
+    /// dictate mode, or any prompt dictated into the microphone — in either
+    /// mode. Pure rules in `gentle_core::voice::plan_reply_speech` decide
     /// whether the item is speakable and whether recording/voice config
     /// interrupts it; playback runs off the UI thread.
     fn speak_answer(&mut self, ix: usize) {
@@ -1511,13 +1512,26 @@ impl SessionView {
         let Some(item) = self.transcript.items.get(ix) else {
             return;
         };
+        use gentle_core::voice::{SpeechPlan, SpeechSkip};
         let plan = gentle_core::voice::plan_reply_speech(
             self.voice_mode,
             crate::features::voice::enabled(),
             crate::features::voice::push_to_talk::is_recording(),
+            self.voice_reply_due,
             item,
         );
-        let gentle_core::voice::SpeechPlan::Speak(text) = plan else {
+        // The prompt's turn is over — spoken, empty, failed or silenced: the
+        // voice debt is paid. Tool chatter and non-assistant items are not
+        // turn ends, so the reply that follows still gets spoken.
+        if !matches!(
+            plan,
+            SpeechPlan::Skip(
+                SpeechSkip::Streaming | SpeechSkip::ToolCall | SpeechSkip::NotAssistant
+            )
+        ) {
+            self.voice_reply_due = false;
+        }
+        let SpeechPlan::Speak(text) = plan else {
             return;
         };
         crate::features::voice::push_to_talk::speak_reply_async(&text);

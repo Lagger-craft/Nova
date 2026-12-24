@@ -334,12 +334,9 @@ pub fn run(
                 while let Ok(reply) = targets.recv().await {
                     let target = cx.update(|cx| {
                         target_workspace
-                            .update(cx, |workspace, cx| {
+                            .update(cx, |workspace, _cx| {
                                 let session = workspace.active_session();
-                                crate::features::session::snapshot_voice_target(
-                                    session.as_ref(),
-                                    cx,
-                                )
+                                crate::features::session::snapshot_voice_target(session.as_ref())
                             })
                             .unwrap_or_default()
                     });
@@ -373,11 +370,11 @@ pub fn run(
                                     handled = true;
                                 });
                             }
-                            push_to_talk::VoiceOutcome::Dictate { session: id, text } => {
+                            push_to_talk::VoiceOutcome::Prompt { session: id, text } => {
                                 match crate::features::session::voice_session_by_id(*id) {
                                     Some(session) => {
                                         session.update(cx, |session, cx| {
-                                            session.submit_dictation(text, window, cx);
+                                            session.submit_voice_prompt(text, window, cx);
                                         });
                                         handled = true;
                                     }
@@ -387,7 +384,7 @@ pub fn run(
                                         window
                                             .push_notification(Notification::warning(message), cx);
                                         eprintln!(
-                                            "nova: dictated prompt dropped: session {id} is gone"
+                                            "nova: voice prompt dropped: session {id} is gone"
                                         );
                                         handled = true;
                                     }

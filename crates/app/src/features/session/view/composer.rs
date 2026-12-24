@@ -339,9 +339,10 @@ impl SessionView {
         })
     }
 
-    /// The per-tab voice mode toggle (S3): parallel assistant (default) or
-    /// dictating into this agent session. Icon-only with a tooltip naming the
-    /// current mode; accent while dictating.
+    /// The per-tab voice mode toggle (S3): both modes send the transcript to
+    /// this session's agent; Assistant speaks only the reply it owes to the
+    /// microphone, Dictate speaks every reply. Icon-only with a tooltip
+    /// naming the current mode; accent while dictating.
     fn render_voice_mode(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = self.voice_mode;
         let dictating = mode == VoiceMode::Dictate;

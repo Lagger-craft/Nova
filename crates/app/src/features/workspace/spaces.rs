@@ -970,4 +970,25 @@ mod tests {
             assert_eq!((ws.current, ws.spaces[0].active), (0, 4));
         });
     }
+
+    /// The launch home holds until a tab is chosen: it starts off, and
+    /// activating a tab clears it so the body draws the conversation again.
+    #[gpui::test]
+    fn choosing_a_tab_leaves_the_launch_home(cx: &mut TestAppContext) {
+        let spaces = vec![Space::new("A".into(), std::env::temp_dir())];
+        with_workspace(cx, spaces, 0, |ws, window, cx| {
+            assert!(!ws.character_home, "the launch home starts off");
+            ws.open_tab(
+                PaneKind::Terminal,
+                std::env::temp_dir(),
+                None,
+                None,
+                window,
+                cx,
+            );
+            ws.character_home = true;
+            ws.activate(0, window, cx);
+            assert!(!ws.character_home, "choosing a tab leaves the launch home");
+        });
+    }
 }

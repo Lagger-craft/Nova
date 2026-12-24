@@ -601,6 +601,20 @@ impl SettingsView {
                 }),
             ),
         ))
+        .child(setting(
+            language::text(cx, "settings.appearance.theme.character_open_on_start"),
+            Some(
+                language::text(cx, "settings.appearance.theme.character_open_on_start_hint").into(),
+            ),
+            switch(
+                "character-open-on-start",
+                crate::features::waifu::character_open_on_start(),
+                cx.listener(|_, on: &bool, _, cx| {
+                    crate::features::waifu::set_character_open_on_start(*on);
+                    cx.notify();
+                }),
+            ),
+        ))
         .child({
             let choice = crate::shared::kisses::typing(cx);
             let labels: Vec<String> = TypingKisses::ALL

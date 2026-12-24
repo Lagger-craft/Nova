@@ -168,6 +168,8 @@
   "settings.appearance.theme.motion_note_saving": "Mientras ahorra energía, las escenas quedan quietas.",
   "settings.appearance.theme.animate_unfocused": "Animar en segundo plano",
   "settings.appearance.theme.animate_unfocused_hint": "Las escenas y el movimiento de la UI del agente siguen aunque la app no esté adelante. Usa más batería.",
+  "settings.appearance.theme.character_open_on_start": "Abrir la página del personaje cuando inicia Nova",
+  "settings.appearance.theme.character_open_on_start_hint": "Cada arranque muestra primero la página del personaje; las pestañas quedan en la barra y se abren cuando eliges una.",
   "settings.appearance.theme.waifu_overlay": "Mostrar la superposición de la waifu",
   "settings.appearance.theme.waifu_overlay_hint": "La compañera flotante de la esquina que sincroniza los labios con la voz. Desactívala para ocultarla.",
   "settings.appearance.theme.typing_kisses": "Besos al escribir",

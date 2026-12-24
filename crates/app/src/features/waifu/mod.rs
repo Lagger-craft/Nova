@@ -40,7 +40,10 @@ pub mod install;
 mod native;
 mod setting;
 
-use setting::{SETTINGS_KEY, encode_shown, parse_shown};
+use setting::{
+    OPEN_ON_START_KEY, SETTINGS_KEY, encode_open_on_start, encode_shown, parse_open_on_start,
+    parse_shown,
+};
 
 const WIDTH: f32 = 260.;
 /// 260 × 1364/934 ≈ 380, the art's portrait ratio.
@@ -180,6 +183,20 @@ fn settings_json() -> Option<String> {
 /// Whether the persisted settings show the overlay (default on).
 fn persisted_shown() -> bool {
     settings_json().is_none_or(|text| parse_shown(&text))
+}
+
+/// Whether Nova opens the character page when it starts (`<app data dir>/settings.json`, default on).
+pub fn character_open_on_start() -> bool {
+    settings_json().is_none_or(|text| parse_open_on_start(&text))
+}
+
+/// Saves the character-page-at-launch toggle in the app's own settings file.
+pub fn set_character_open_on_start(enabled: bool) {
+    if let Some(path) = themes::store_path()
+        && let Err(err) = themes::write_key(&path, OPEN_ON_START_KEY, encode_open_on_start(enabled))
+    {
+        eprintln!("nova: could not save whether the character page opens at launch: {err}");
+    }
 }
 
 /// Whether the overlay is shown now.

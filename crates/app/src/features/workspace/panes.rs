@@ -780,6 +780,8 @@ impl Workspace {
     }
 
     pub(super) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Choosing a tab ends the launch home: the body draws the tab again.
+        self.character_home = false;
         let space_index = self.current;
         let Some(space) = self.space_mut() else {
             return;

@@ -557,6 +557,11 @@ pub struct Workspace {
     /// The character pane, created the first time it is drawn and then
     /// reused, so its wallpaper cache and state persist across frames.
     character_main: Option<Entity<CharacterMainView>>,
+    /// Whether the launch still shows the character page instead of the
+    /// active tab: set after a plain start (no folder, prompt or page asked
+    /// for) with the launch toggle on, cleared the first time a tab is
+    /// chosen.
+    character_home: bool,
     sidebar: Option<Entity<FileTreeView>>,
     /// The focused tab's folder [`Self::sidebar`]'s Changes and Branches
     /// last followed (see `sync_sidebar_cwd`).
@@ -802,6 +807,7 @@ impl Workspace {
             character_page_ready: false,
             character_wallpaper: None,
             character_main: None,
+            character_home: false,
             sidebar: None,
             sidebar_cwd: None,
             sidebar_memory_active: presentation.dock == LayoutTool::Engram,
@@ -885,7 +891,15 @@ impl Workspace {
             space.active = active.min(tabs.len().saturating_sub(1));
             space.tabs = tabs;
         }
+        // A plain start opens the character page as the launch home until a
+        // tab is chosen; a folder, prompt or page asked for on the command
+        // line is what the window must show instead.
+        let launch_home = folder.is_none()
+            && prompt.is_none()
+            && url.is_none()
+            && crate::features::waifu::character_open_on_start();
         this.show_launch(folder, prompt, window, cx);
+        this.character_home = launch_home;
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }

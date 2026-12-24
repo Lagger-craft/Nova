@@ -507,6 +507,7 @@ mod tests {
                     character_page_ready: false,
                     character_wallpaper: None,
                     character_main: None,
+                    character_home: false,
                     sidebar: None,
                     sidebar_cwd: None,
                     sidebar_memory_active: false,

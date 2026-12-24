@@ -893,13 +893,15 @@ impl Workspace {
         }
         // A plain start opens the character page as the launch home until a
         // tab is chosen; a folder, prompt or page asked for on the command
-        // line is what the window must show instead.
+        // line is what the window must show instead, and first run and a
+        // launch with no workspace keep the Welcome and Explorer gates.
         let launch_home = folder.is_none()
             && prompt.is_none()
             && url.is_none()
+            && !crate::features::setup::first_run()
             && crate::features::waifu::character_open_on_start();
         this.show_launch(folder, prompt, window, cx);
-        this.character_home = launch_home;
+        this.character_home = launch_home && !this.spaces.is_empty();
         if let Some(url) = url {
             this.open_agent_page(url, None, false, window, cx);
         }
@@ -954,6 +956,8 @@ impl Workspace {
                     let asking = this.spaces.is_empty()
                         && matches!(this.overlay, Some((Overlay::Explorer(_), _)));
                     if this.overlay.is_none() || asking {
+                        // The onboarding gate keeps the body it had.
+                        this.character_home = false;
                         this.open_onboarding(Some(probe), window, cx);
                     }
                 });

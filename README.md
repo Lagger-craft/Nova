@@ -40,17 +40,26 @@ staged independence plan.
   pick which character the avatar shows while the studio bridge answers:
   `seria` (default) or `lop-demon-maid`. The choice is saved in the app's
   `settings.json` under `live2dCharacter` and is used both for the avatar
-  window URL and the embedded studio canvas. The `lop-demon-maid` pack must be
-  installed from https://github.com/helplesspur/femme-soule-live2d into the
-  studio in two places: its assets in
-  `~/Projects/langcore-live2d-studio/public/characters/lop-demon-maid/` and its
-  manifest in
-  `~/Projects/langcore-live2d-studio/src/characters/lop-demon-maid/pack.json`
-  (the studio only discovers packs from `src/characters/*/pack.json`; a pack
-  placed only under `public/` is never registered). Its software is AGPL-3.0
-  and its art assets are non-commercial only (see that repo's `ASSET-NOTICE.md`).
-  An unknown `character=` in the pet URL falls back to the default character
-  and shows a notice instead of switching silently.
+  window URL and the embedded studio canvas. An unknown `character=` in the
+  pet URL falls back to the default character and shows a notice instead of
+  switching silently.
+- **Base character** — the character lives in the
+  [LangCore Live2D studio fork](https://github.com/Lagger-craft/langcore-live2d-studio),
+  which ships the `lop-demon-maid` pack (its software is AGPL-3.0 and its art
+  assets are non-commercial only — see the pack's `ASSET-NOTICE.md`). To have
+  the base character, clone that repo into your home folder and let Nova
+  connect to it:
+
+  ```sh
+  git clone https://github.com/Lagger-craft/langcore-live2d-studio \
+    ~/Projects/langcore-live2d-studio
+  cd ~/Projects/langcore-live2d-studio && pnpm install
+  ```
+
+  Then in Nova: Settings › Integrations › Live2D → Install. Nova registers the
+  `langcore-live2d` MCP server, starts the studio dev server on port 5173 and
+  opens the avatar window; no manual pack placement is needed, the pack is
+  already in that repo.
 - **Planned** — full native Live2D character integration (T14) and the full
   voice loop: microphone VAD → STT (API or local) → agent → TTS (T15).
 - **Staged independence** — bundled runtime first, then migrating

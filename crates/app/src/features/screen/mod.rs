@@ -14,6 +14,7 @@
 //!   window-relative coordinates.
 
 pub mod cli;
+pub mod share;
 
 /// The `screen` tool every agent loads (`gentle-screen.ts`), written into
 /// the app's extensions folder with this executable's path in it.

@@ -739,6 +739,38 @@ impl SessionView {
         });
     }
 
+    /// The 🖥 button: one capture of the configured monitor, waiting in the
+    /// strip as a numbered thumbnail for the next message, exactly as a
+    /// picked or pasted image does. Everything slow runs off the UI thread:
+    /// the monitor list (`hyprctl`, up to two seconds) and this executable
+    /// waiting up to twelve seconds for grim, so a click never stalls.
+    pub(super) fn share_screen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = crate::shared::themes::store_path();
+        let name = language::text(cx, "session.share.screenshot");
+        let failed = language::text(cx, "session.share.capture_failed");
+        let capture = cx.background_executor().spawn(async move {
+            let monitors = crate::features::screen::share::hyprland_monitors();
+            let output = crate::features::screen::share::resolve_screen_output(
+                settings.as_deref(),
+                &monitors,
+            );
+            crate::features::screen::share::capture_screen_png(output.as_deref())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let captured = capture.await;
+            let _ = this.update_in(cx, |this, window, cx| match captured {
+                Ok(bytes) => match attachments::Attachment::from_bytes(&name, bytes) {
+                    Ok(image) => {
+                        this.attach(vec![Ok(attachments::Loaded::Image(image))], window, cx)
+                    }
+                    Err(error) => this.warn(failed.replace("{}", &error.to_string()), window, cx),
+                },
+                Err(error) => this.warn(failed.replace("{}", &error), window, cx),
+            });
+        })
+        .detach();
+    }
+
     /// The 📎 button: pick files or images.
     pub(super) fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = language::text(cx, "session.submit.attach_prompt");

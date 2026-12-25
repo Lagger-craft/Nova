@@ -684,6 +684,16 @@ impl SessionView {
             .tooltip(language::text(cx, "session.composer.attach_tooltip"))
             .disabled(!ready)
             .on_click(cx.listener(|this, _, window, cx| this.pick_attachments(window, cx)));
+        // One capture of the monitor the assistant then sees, waiting as an
+        // image beside the text, exactly as a picked or pasted one does.
+        let share = Button::new("share-screen")
+            .ghost()
+            .xsmall()
+            .text_color(ui::muted())
+            .icon(Icon::new(IconName::Monitor))
+            .tooltip(language::text(cx, "session.island.share_screen"))
+            .disabled(!ready)
+            .on_click(cx.listener(|this, _, window, cx| this.share_screen(window, cx)));
         let voice = self.render_voice_mode(cx);
         // The model, effort and plan chips every style keeps together.
         let controls = h_flex()
@@ -792,6 +802,7 @@ impl SessionView {
                             .child(
                                 row()
                                     .child(attach)
+                                    .child(share)
                                     .child(voice)
                                     .child(controls)
                                     .child(spacer())
@@ -824,6 +835,7 @@ impl SessionView {
                                 .bg(ui::border()),
                         )
                         .child(attach)
+                        .child(share)
                         .child(voice)
                         .child(spacer())
                         .children(ring)
@@ -869,7 +881,7 @@ impl SessionView {
                         .child(
                             segment(div())
                                 .px_1()
-                                .child(h_flex().gap_1().child(attach).child(voice)),
+                                .child(h_flex().gap_1().child(attach).child(share).child(voice)),
                         )
                         .child(spacer())
                         .children(ring)
@@ -934,6 +946,7 @@ impl SessionView {
                         // text: each in a box as tall as one line with the
                         // text area's padding.
                         .child(on_text_line(attach))
+                        .child(on_text_line(share))
                         .child(on_text_line(voice))
                         .child(
                             v_flex()
@@ -975,6 +988,7 @@ impl SessionView {
                         row()
                             .px_0p5()
                             .child(attach)
+                            .child(share)
                             .child(voice)
                             .child(spacer())
                             .children(ring)

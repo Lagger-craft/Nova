@@ -30,8 +30,23 @@ use gentle_core::waifu::{
 use gentle_core::waifu::{
     OverlayPlacement, PlacementPoll, has_fullscreen_window, overlay_bounds, primary_display_index,
 };
+// `layer_shell` exists only in GPUI's Linux platform build (the wayland
+// feature comes on by default there); macOS and Windows never see it, so
+// every use of the types is gated behind Linux.
+#[cfg(target_os = "linux")]
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
+
+/// Non-Linux builds compile neither `open_layer_surface`'s body nor the
+/// callers that mention layer-shell types; this keeps `layered` meaningful.
+#[cfg(not(target_os = "linux"))]
+fn open_layer_surface(
+    _cx: &mut App,
+    _display: Option<DisplayId>,
+    _view: Option<Entity<WaifuView>>,
+) -> Result<(AnyWindowHandle, Entity<WaifuView>), String> {
+    Err("no Wayland session".to_string())
+}
 
 use crate::features::browser::WebSurface;
 use crate::shared::{themes, ui};

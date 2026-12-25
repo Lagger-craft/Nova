@@ -10,8 +10,7 @@ use std::time::Duration;
 use super::release::{Release, hex, parse_release};
 use super::{Phase, Problem, Words, fail};
 
-const RELEASES_API: &str =
-    "https://api.github.com/repos/Lagger-craft/Nova/releases";
+const RELEASES_API: &str = "https://api.github.com/repos/Lagger-craft/Nova/releases";
 const USER_AGENT: &str = concat!("nova/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 

@@ -49,7 +49,7 @@ impl Engine {
         }
         .to_owned();
 
-        let file = File::open(voices).map_err(&load_error)?;
+        let file = File::open(voices).map_err(load_error)?;
         let mut archive = ZipArchive::new(file).map_err(load_error)?;
         let mut styles = HashMap::new();
         for index in 0..archive.len() {

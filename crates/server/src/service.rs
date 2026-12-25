@@ -76,8 +76,28 @@ pub fn start(paths: &Paths, options: &Options) -> Result<bool> {
 fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
     #[cfg(unix)]
     {
+        use std::ffi::c_int;
         use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
+
+        unsafe extern "C" {
+            fn setsid() -> c_int;
+        }
+        // Its own session, not only its own process group: a session has no
+        // controlling terminal, so job-control signals (SIGTTIN/SIGTTOU)
+        // can never stop the server — which would hang it while it reads the
+        // login PATH with an interactive login shell, leaving every tab with
+        // "this machine's nova-server did not answer".
+        // SAFETY: `setsid` takes no arguments and runs in the forked child
+        // before exec; it touches only that process, and `pre_exec` stays
+        // async-signal-safe (no allocation on the error path).
+        unsafe {
+            command.pre_exec(|| {
+                if setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         command.spawn()
     }
     #[cfg(windows)]
@@ -646,6 +666,35 @@ mod tests {
         assert!(text.contains("<string>--tailnet=47471</string>"));
         assert!(text.contains("<string>/Users/me/Library/A &amp; B/server.log</string>"));
         assert!(text.contains("<key>SuccessfulExit</key>"));
+    }
+
+    /// A detached server must lead its own session, not only its own
+    /// process group: a background process group that keeps the controlling
+    /// terminal is stopped by job-control signals (SIGTTIN/SIGTTOU) the
+    /// moment it runs the interactive login shell that reads the login
+    /// PATH, and the server then never answers `hello`.
+    #[cfg(unix)]
+    #[test]
+    fn detached_spawn_starts_its_own_session() {
+        use std::ffi::c_int;
+
+        unsafe extern "C" {
+            fn getsid(pid: c_int) -> c_int;
+        }
+
+        let mut command = Command::new("sleep");
+        command.arg("5");
+        let mut child = spawn_detached(&mut command).expect("the detached child starts");
+        // SAFETY: the child is our own and still running, so `getsid` may
+        // read its session id.
+        let sid = unsafe { getsid(child.id() as c_int) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            sid,
+            child.id() as c_int,
+            "the detached child must lead its own session"
+        );
     }
 
     #[test]

@@ -54,7 +54,8 @@ const WIDTH: f32 = 260.;
 /// 260 × 1364/934 ≈ 380, the art's portrait ratio.
 const HEIGHT: f32 = 380.;
 /// The layer-shell namespace, so niri layer-rules can target this surface
-/// without touching any other (S7/T4).
+/// without touching any other (S7/T4). Linux-only with the surface itself.
+#[cfg(target_os = "linux")]
 const LAYER_NAMESPACE: &str = "nova-waifu";
 const BLINK_PERIOD_MS: u64 = 4_200;
 const BLINK_FIRST_MS: u64 = 3_000;
@@ -507,7 +508,8 @@ fn open_floating_window(cx: &mut App) -> (AnyWindowHandle, Entity<WaifuView>) {
 }
 
 /// The display server GPUI's window is on, the same choice the app makes in
-/// `platform::display` (Linux; nowhere else).
+/// `platform::display` (Linux; nowhere else). Only the Linux surface asks.
+#[cfg(target_os = "linux")]
 fn window_display_server() -> Option<DisplayServer> {
     #[cfg(target_os = "linux")]
     {
@@ -520,7 +522,8 @@ fn window_display_server() -> Option<DisplayServer> {
 }
 
 /// The primary physical output as GPUI names it, so the layer surface can ask
-/// for that output (`WindowOptions::display_id`).
+/// for that output (`WindowOptions::display_id`). Linux-only with the probe.
+#[cfg(target_os = "linux")]
 fn primary_display_id(cx: &App) -> Option<DisplayId> {
     #[cfg(target_os = "linux")]
     {

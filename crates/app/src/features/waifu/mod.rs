@@ -317,6 +317,9 @@ fn open_overlay(cx: &mut App) {
         return;
     }
     let display = requested_display(cx);
+    // `layered` only decides Linux behavior (the surface registry below);
+    // other platforms have no use for it, and -D warnings would stop on it.
+    #[cfg(target_os = "linux")]
     let (handle, view, layered) = match open_layer_surface(cx, display, None) {
         Ok((handle, view)) => (handle, view, true),
         Err(reason) => {
@@ -329,6 +332,11 @@ fn open_overlay(cx: &mut App) {
             let (handle, view) = open_floating_window(cx);
             (handle, view, false)
         }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (handle, view) = match open_layer_surface(cx, display, None) {
+        Ok(pair) => pair,
+        Err(_) => open_floating_window(cx),
     };
     // An empty input region makes every click pass through to the surface
     // below; the overlay never takes focus from the conversation. A layer

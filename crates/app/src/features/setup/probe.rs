@@ -242,6 +242,21 @@ pub fn platform_label() -> String {
     }
 }
 
+/// The machine's hostname: `COMPUTERNAME` on Windows, `/etc/hostname` on
+/// Unix (with `HOSTNAME` as the shell fallback). Empty when none of them
+/// says anything, so callers can leave the label out instead of guessing.
+pub fn hostname_label() -> String {
+    let raw = match std::env::consts::OS {
+        "windows" => std::env::var("COMPUTERNAME").ok(),
+        _ => std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .or_else(|| std::env::var("HOSTNAME").ok()),
+    };
+    raw.map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

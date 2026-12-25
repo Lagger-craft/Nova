@@ -108,11 +108,30 @@ fn write_if_changed(path: &Path, text: &str) -> Option<()> {
     Some(())
 }
 
+/// The machine facts appended to [`PAGES`]: the platform the app runs on and
+/// its hostname, so an agent answers for this computer instead of assuming
+/// another one (typically Windows).
+fn machine() -> String {
+    let platform = crate::features::setup::platform_label();
+    let host = crate::features::setup::hostname_label();
+    let host = if host.is_empty() {
+        String::new()
+    } else {
+        format!(", hostname `{host}`")
+    };
+    format!(
+        "\n## Machine context\n\nThis Nova app runs on {platform}{host}. When the user asks \
+about this computer, its shell, paths, packages or setup, answer for that system — never \
+assume Windows or another platform unless these facts say so.\n"
+    )
+}
+
 /// The instructions for `prefs`, written to the app's data folder; the
 /// file to append, or `None` when it can't be written.
 pub fn agent_instructions(prefs: Prefs) -> Option<PathBuf> {
     let path = crate::shared::data_dir::app()?.join("agent-instructions.md");
     let mut text = PAGES.to_string();
+    text.push_str(&machine());
     if prefs.enabled && prefs.agents {
         text.push_str(DEVICES);
     }
@@ -128,4 +147,18 @@ pub fn agent_instructions(prefs: Prefs) -> Option<PathBuf> {
     }
     write_if_changed(&path, &text)?;
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_instructions_state_the_machine_the_app_runs_on() {
+        let text = super::machine();
+        assert!(text.contains("## Machine context"), "{text}");
+        assert!(
+            text.contains(&crate::features::setup::platform_label()),
+            "{text}"
+        );
+        assert!(text.contains("never assume Windows"), "{text}");
+    }
 }

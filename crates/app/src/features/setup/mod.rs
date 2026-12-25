@@ -26,8 +26,8 @@ use crate::features::app_update::Extraction;
 use crate::shared::language;
 
 pub use fetch::diagram_renderer_source;
-pub use probe::platform_label;
 use probe::{DEADLINE, Version, capture, parse_version};
+pub use probe::{hostname_label, platform_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CheckId {

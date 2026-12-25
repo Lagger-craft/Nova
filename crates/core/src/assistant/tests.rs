@@ -136,6 +136,20 @@ fn the_system_prompt_carries_the_clock_after_the_personality() {
 }
 
 #[test]
+fn the_machine_note_names_the_platform_and_the_rule() {
+    assert_eq!(
+        machine_note("Void Linux · x64", "estacion"),
+        format!("Equipo donde corre Nova: Void Linux · x64 (hostname: estacion).\n{MACHINE_RULE}")
+    );
+    // No hostname: the platform alone, never a dangling label.
+    assert_eq!(
+        machine_note("Windows 11 · x64", ""),
+        format!("Equipo donde corre Nova: Windows 11 · x64.\n{MACHINE_RULE}")
+    );
+    assert!(machine_note("macOS 15 · arm64", "").contains(MACHINE_RULE));
+}
+
+#[test]
 fn the_system_prompt_appends_taste_and_music_guidance_as_a_section() {
     let prompt = system_prompt_with_clock(
         "Eres Nova.",

@@ -153,6 +153,24 @@ pub fn clock_note(unix_secs: i64, offset_secs: i64) -> String {
     )
 }
 
+/// The machine block of the system prompt: the real platform Nova runs on,
+/// plus the rule that keeps answers on that platform instead of assuming
+/// another one (the classic "answers for Windows on a Linux box").
+const MACHINE_RULE: &str = "Úsalo cuando te pregunten por el equipo, el sistema o la ubicación de algo: responde para \
+ese sistema operativo y no asumas otro (por ejemplo Windows) salvo que el usuario lo pida.";
+
+/// The platform and host Nova runs on, as the system prompt block that stops
+/// the model from answering for a machine the user is not on. An empty
+/// `hostname` leaves only the platform.
+pub fn machine_note(platform: &str, hostname: &str) -> String {
+    let host = if hostname.is_empty() {
+        String::new()
+    } else {
+        format!(" (hostname: {hostname})")
+    };
+    format!("Equipo donde corre Nova: {platform}{host}.\n{MACHINE_RULE}")
+}
+
 /// The configured personality with the clock block appended, so every round
 /// carries the date and time without spending a tool call on them. A non-empty
 /// taste note is appended as its own section followed by the music guidance;

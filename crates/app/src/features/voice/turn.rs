@@ -204,11 +204,18 @@ where
     let taste = history_path
         .map(|path| music_history::taste_note(&music_history::load(path)))
         .filter(|note| !note.is_empty());
-    let system = assistant::system_prompt_with_clock(
-        config.system_prompt(),
-        &clock_note_now(),
-        taste.as_deref(),
+    // The clock block plus the machine block: every round also carries the
+    // real platform and host, so answers stay on this computer.
+    let note = format!(
+        "{}\n\n{}",
+        clock_note_now(),
+        assistant::machine_note(
+            &crate::features::setup::platform_label(),
+            &crate::features::setup::hostname_label(),
+        )
     );
+    let system =
+        assistant::system_prompt_with_clock(config.system_prompt(), &note, taste.as_deref());
     let fallback = config
         .fallback_provider
         .as_deref()

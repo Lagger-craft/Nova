@@ -32,21 +32,11 @@ use gentle_core::waifu::{
 };
 // `layer_shell` exists only in GPUI's Linux platform build (the wayland
 // feature comes on by default there); macOS and Windows never see it, so
-// every use of the types is gated behind Linux.
+// every use of the types is gated behind Linux, and the non-Linux stub
+// keeps the shared callers meaningful.
 #[cfg(target_os = "linux")]
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::*;
-
-/// Non-Linux builds compile neither `open_layer_surface`'s body nor the
-/// callers that mention layer-shell types; this keeps `layered` meaningful.
-#[cfg(not(target_os = "linux"))]
-fn open_layer_surface(
-    _cx: &mut App,
-    _display: Option<DisplayId>,
-    _view: Option<Entity<WaifuView>>,
-) -> Result<(AnyWindowHandle, Entity<WaifuView>), String> {
-    Err("no Wayland session".to_string())
-}
 
 use crate::features::browser::WebSurface;
 use crate::shared::{themes, ui};
@@ -406,6 +396,7 @@ fn requested_display(cx: &App) -> Option<DisplayId> {
 /// `GENTLE_SHELL_GPUI_WAYLAND=0`) or the compositor lacks wlr-layer-shell. The
 /// caller then keeps the floating companion window, so voice never depends on
 /// the protocol; the reason it could not is what it says out loud.
+#[cfg(target_os = "linux")]
 fn open_layer_surface(
     cx: &mut App,
     display: Option<DisplayId>,
@@ -462,6 +453,18 @@ fn open_layer_surface(
         view.unwrap_or_else(|| cx.new(|_| WaifuView::new()))
     });
     opened.map_err(|err| err.to_string())
+}
+
+/// Non-Linux builds have no layer-shell surface to open: the caller's
+/// fallback (the floating companion) is the only presentation there, and the
+/// reason is the one this name would report anyway.
+#[cfg(not(target_os = "linux"))]
+fn open_layer_surface(
+    _cx: &mut App,
+    _display: Option<DisplayId>,
+    _view: Option<Entity<WaifuView>>,
+) -> Result<(AnyWindowHandle, Entity<WaifuView>), String> {
+    Err("no Wayland session".to_string())
 }
 
 /// Today's companion window (T6/T3): one small, frameless, click-through

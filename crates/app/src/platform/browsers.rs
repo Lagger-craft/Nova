@@ -31,12 +31,32 @@ pub fn detect() -> Vec<Installed> {
     BROWSERS.iter().filter_map(locate).collect()
 }
 
+/// The app's own browser profile directory: `<data>/nova/browser-profile`
+/// (`XDG_DATA_HOME` or `~/.local/share` on Linux, `%LOCALAPPDATA%` on
+/// Windows). `None` when the home cannot be resolved.
+fn profile_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir).join("nova/browser-profile"));
+    }
+    // Linux: `XDG_DATA_HOME` else `~/.local/share`; Windows: `%LOCALAPPDATA%`.
+    dirs::data_dir().map(|dir| dir.join("nova/browser-profile"))
+}
+
 /// Open `url` (http or https only) in `browser`, which comes to the front,
 /// without waiting for it. The URL is one argument of the browser's own
 /// program (`open -a` on macOS); no shell runs.
 pub fn open(browser: &Installed, url: &str) -> std::io::Result<()> {
-    let (program, args) =
-        web_browsers::launch(Os::CURRENT, &browser.path, url).ok_or_else(|| {
+    // A container browser runs with the app's own profile directory, so its
+    // session never touches the browser's everyday one. Linux and Windows
+    // only (macOS's `open -a` cannot forward arguments; see `launch`).
+    let profile_path = if browser.browser.container {
+        profile_dir()
+    } else {
+        None
+    };
+    let profile = profile_path.as_deref();
+    let (program, args) = web_browsers::launch(Os::CURRENT, &browser.path, url, profile)
+        .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "only http(s) pages open in a browser",

@@ -127,6 +127,12 @@ pub struct WebBrowser {
     /// What the settings file calls it.
     pub id: &'static str,
     pub name: &'static str,
+    /// Chromium-family containers: pages open with a `--user-data-dir` of
+    /// the app's own, so the browser's everyday session (and its tabs) is
+    /// never touched. Only meaningful on Linux and Windows; macOS's `open -a`
+    /// cannot forward arguments, so a container choice opens the browser's
+    /// everyday session there.
+    pub container: bool,
     /// macOS app bundles, looked up in the usual app folders.
     mac: &'static [&'static str],
     windows: &'static [Spot],
@@ -153,8 +159,33 @@ macro_rules! both_windows_roots {
 
 pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
+        id: "helium-nova",
+        name: "Helium (Nova profile)",
+        container: true,
+        mac: &[],
+        windows: &[],
+        linux: &[
+            Spot::Command("helium"),
+            Spot::Command("helium-wrapper"),
+            Spot::Path(Base::Root, "opt/helium/helium"),
+        ],
+    },
+    WebBrowser {
+        id: "helium",
+        name: "Helium",
+        container: false,
+        mac: &[],
+        windows: &[],
+        linux: &[
+            Spot::Command("helium"),
+            Spot::Command("helium-wrapper"),
+            Spot::Path(Base::Root, "opt/helium/helium"),
+        ],
+    },
+    WebBrowser {
         id: "safari",
         name: "Safari",
+        container: false,
         mac: &["Safari.app"],
         windows: &[],
         linux: &[],
@@ -162,6 +193,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "safari-preview",
         name: "Safari Technology Preview",
+        container: false,
         mac: &["Safari Technology Preview.app"],
         windows: &[],
         linux: &[],
@@ -169,6 +201,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "chrome",
         name: "Google Chrome",
+        container: false,
         mac: &["Google Chrome.app"],
         windows: both_windows_roots!("Google/Chrome/Application/chrome.exe"),
         linux: &[
@@ -180,6 +213,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "chrome-canary",
         name: "Chrome Canary",
+        container: false,
         mac: &["Google Chrome Canary.app"],
         windows: &[Spot::Path(
             Base::LocalAppData,
@@ -190,6 +224,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "chromium",
         name: "Chromium",
+        container: false,
         mac: &["Chromium.app"],
         windows: &[Spot::Path(
             Base::LocalAppData,
@@ -205,6 +240,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "arc",
         name: "Arc",
+        container: false,
         mac: &["Arc.app"],
         windows: &[],
         linux: &[],
@@ -212,6 +248,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "dia",
         name: "Dia",
+        container: false,
         mac: &["Dia.app"],
         windows: &[],
         linux: &[],
@@ -219,6 +256,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "firefox",
         name: "Firefox",
+        container: false,
         mac: &["Firefox.app"],
         windows: both_windows_roots!("Mozilla Firefox/firefox.exe"),
         linux: &[
@@ -230,6 +268,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "firefox-developer",
         name: "Firefox Developer Edition",
+        container: false,
         mac: &["Firefox Developer Edition.app"],
         windows: &[Spot::Path(
             Base::ProgramFiles,
@@ -240,6 +279,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "firefox-nightly",
         name: "Firefox Nightly",
+        container: false,
         mac: &["Firefox Nightly.app"],
         windows: &[Spot::Path(
             Base::ProgramFiles,
@@ -250,6 +290,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "zen",
         name: "Zen",
+        container: false,
         mac: &["Zen.app", "Zen Browser.app"],
         windows: &[Spot::Path(Base::ProgramFiles, "Zen Browser/zen.exe")],
         linux: &[
@@ -261,6 +302,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "librewolf",
         name: "LibreWolf",
+        container: false,
         mac: &["LibreWolf.app"],
         windows: &[Spot::Path(Base::ProgramFiles, "LibreWolf/librewolf.exe")],
         linux: &[
@@ -271,6 +313,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "brave",
         name: "Brave",
+        container: false,
         mac: &["Brave Browser.app"],
         windows: both_windows_roots!("BraveSoftware/Brave-Browser/Application/brave.exe"),
         linux: &[
@@ -283,6 +326,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "edge",
         name: "Microsoft Edge",
+        container: false,
         mac: &["Microsoft Edge.app"],
         windows: &[Spot::Path(
             Base::ProgramFiles,
@@ -297,6 +341,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "opera",
         name: "Opera",
+        container: false,
         mac: &["Opera.app"],
         windows: &[Spot::Path(
             Base::LocalAppData,
@@ -307,6 +352,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "opera-gx",
         name: "Opera GX",
+        container: false,
         mac: &["Opera GX.app"],
         windows: &[Spot::Path(
             Base::LocalAppData,
@@ -317,6 +363,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "vivaldi",
         name: "Vivaldi",
+        container: false,
         mac: &["Vivaldi.app"],
         windows: both_windows_roots!("Vivaldi/Application/vivaldi.exe"),
         linux: &[
@@ -328,6 +375,7 @@ pub const BROWSERS: &[WebBrowser] = &[
     WebBrowser {
         id: "orion",
         name: "Orion",
+        container: false,
         mac: &["Orion.app"],
         windows: &[],
         linux: &[],
@@ -375,7 +423,12 @@ pub fn is_web_url(url: &str) -> bool {
 /// front), the browser's own program with the URL elsewhere. `None` for
 /// anything but a [`is_web_url`] URL. Never a shell: each piece is one
 /// argument.
-pub fn launch(os: Os, found: &Path, url: &str) -> Option<(PathBuf, Vec<OsString>)> {
+pub fn launch(
+    os: Os,
+    found: &Path,
+    url: &str,
+    profile: Option<&Path>,
+) -> Option<(PathBuf, Vec<OsString>)> {
     if !is_web_url(url) {
         return None;
     }
@@ -384,7 +437,15 @@ pub fn launch(os: Os, found: &Path, url: &str) -> Option<(PathBuf, Vec<OsString>
             PathBuf::from("/usr/bin/open"),
             vec!["-a".into(), found.into(), url.into()],
         ),
-        Os::Windows | Os::Linux => (found.to_path_buf(), vec![url.into()]),
+        Os::Windows | Os::Linux => {
+            // Chromium-family switches are one argument: `--user-data-dir=<dir>`.
+            let mut args: Vec<OsString> = profile
+                .map(|dir| OsString::from(format!("--user-data-dir={}", dir.display())))
+                .into_iter()
+                .collect();
+            args.push(url.into());
+            (found.to_path_buf(), args)
+        }
     })
 }
 
@@ -514,23 +575,77 @@ mod tests {
     #[test]
     fn launch_passes_the_url_as_one_argument() {
         let url = "http://localhost:3000/a b";
-        assert!(launch(Os::Mac, Path::new("/Applications/Arc.app"), url).is_none());
+        assert!(launch(Os::Mac, Path::new("/Applications/Arc.app"), url, None).is_none());
         let url = "http://localhost:3000/";
-        let (program, args) = launch(Os::Mac, Path::new("/Applications/Arc.app"), url).unwrap();
+        let (program, args) =
+            launch(Os::Mac, Path::new("/Applications/Arc.app"), url, None).unwrap();
         assert_eq!(program, PathBuf::from("/usr/bin/open"));
         assert_eq!(
             args,
             ["-a", "/Applications/Arc.app", url].map(OsString::from)
         );
         let exe = Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe");
-        let (program, args) = launch(Os::Windows, exe, url).unwrap();
+        let (program, args) = launch(Os::Windows, exe, url, None).unwrap();
         assert_eq!(
             (program, args),
             (exe.to_path_buf(), vec![OsString::from(url)])
         );
-        let (program, args) = launch(Os::Linux, Path::new("/usr/bin/firefox"), url).unwrap();
+        let (program, args) = launch(Os::Linux, Path::new("/usr/bin/firefox"), url, None).unwrap();
         assert_eq!(program, PathBuf::from("/usr/bin/firefox"));
         assert_eq!(args, [OsString::from(url)]);
-        assert!(launch(Os::Linux, Path::new("/usr/bin/firefox"), "-new-window").is_none());
+        assert!(
+            launch(
+                Os::Linux,
+                Path::new("/usr/bin/firefox"),
+                "-new-window",
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn container_launch_starts_its_own_profile() {
+        let url = "http://localhost:3000/";
+        let profile = Path::new("/home/u/.local/share/nova/browser-profile");
+        // Linux and Windows run the browser's own program with the profile
+        // directory first, so the page lands in the container, not the
+        // browser's everyday session.
+        let (program, args) = launch(
+            Os::Linux,
+            Path::new("/opt/helium/helium"),
+            url,
+            Some(profile),
+        )
+        .unwrap();
+        assert_eq!(program, PathBuf::from("/opt/helium/helium"));
+        assert_eq!(
+            args,
+            [
+                OsString::from(format!("--user-data-dir={}", profile.display())),
+                OsString::from(url),
+            ]
+        );
+        let exe = Path::new(r"C:\Program Files\Helium\helium.exe");
+        let win_profile = Path::new(r"C:\Users\u\AppData\Local\nova\browser-profile");
+        let (_, args) = launch(Os::Windows, exe, url, Some(win_profile)).unwrap();
+        assert_eq!(
+            args[0],
+            OsString::from("--user-data-dir=C:\\Users\\u\\AppData\\Local\\nova\\browser-profile")
+        );
+        assert_eq!(*args.last().unwrap(), OsString::from(url));
+        // macOS's `open -a` cannot forward arguments, so a container choice
+        // opens the browser's everyday session instead (see the caller).
+        let (_, args) = launch(
+            Os::Mac,
+            Path::new("/Applications/Helium.app"),
+            url,
+            Some(profile),
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            ["-a", "/Applications/Helium.app", url].map(OsString::from)
+        );
     }
 }

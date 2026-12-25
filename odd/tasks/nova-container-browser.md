@@ -16,4 +16,4 @@ T1 (S1) — route: inline — commit: pending — `WebBrowser.container` (Chromi
 ## Log
 
 L1: "En helium se abrio en el navegador directamente en vez de abrirse un navegador nuevo (limpio) para que este solo para el personaje de nova" (after confirming with the user that the complaint is links opening in their everyday browser session, not the in-app card).
-L2: Commit `00c80ff7` on `chain/19-screen-desc-fix-docs`. After the release rebuild lands, the user's `settings.json` gets `agentPages: "browser"` + `externalBrowser: "helium-nova"`; first run creates `~/.local/share/nova/browser-profile`.
+L2: Commit `00c80ff7` (+ `5709a255` tracking doc) on `chain/19-screen-desc-fix-docs`. Release rebuilt (glibc clean), `~/.local/bin/nova` points at it. User's `settings.json` set to `agentPages: "browser"` + `externalBrowser: "helium-nova"`; verified live: Helium 0.23.4.1 booted with `--user-data-dir=~/.local/share/nova/browser-profile` and created the container profile (Default/, GPUPersistentCache/…).

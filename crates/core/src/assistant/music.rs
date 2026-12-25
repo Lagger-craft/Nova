@@ -101,9 +101,14 @@ pub fn tool_specs() -> Vec<Value> {
             "function": {
                 "name": TOOL_PLAY_MUSIC,
                 "description": "Pone música: primero busca el texto entre los archivos de música \
-                                local del usuario y, si no hay coincidencia, lo busca en YouTube. \
-                                La reproduce con mpv. Devuelve el título (o avisa de que todavía no \
-                                lo confirma).",
+                                local del usuario y, si no hay coincidencia, lo busca en YouTube y lo \
+                                reproduce con mpv. Si mpv o yt-dlp no están disponibles o fallan, \
+                                encadena sola: abre la búsqueda de YouTube en el navegador y, si \
+                                tampoco se puede, pone música de fondo con gentle-stream. Decide tú \
+                                sin pedir permiso; solo pregunta al usuario si hay que instalar \
+                                software, si la acción es de riesgo alto o fuera de lo conocido, o \
+                                si todas las vías fallaron (emergencia). Devuelve el título o dice \
+                                por dónde quedó sonando.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -205,6 +210,36 @@ pub fn socket_path(runtime_dir: &Path) -> PathBuf {
 /// The media a search plays: `yt-dlp`'s `ytsearch1:` pseudo-URL, one string.
 pub fn search_media(query: &str) -> String {
     format!("{SEARCH_PREFIX}{}", query.trim())
+}
+
+/// The YouTube search page for `query`, with the query percent-encoded as one
+/// URL component so spaces, accents and `&` never break the address.
+pub fn youtube_search_url(query: &str) -> String {
+    format!(
+        "https://www.youtube.com/results?search_query={}",
+        super::encode_component(query.trim())
+    )
+}
+
+/// Where a failed mpv path goes next when its fallbacks are checked in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackStep {
+    Browser,
+    GentleStream,
+    Emergency,
+}
+
+/// The next fallback to try for music when mpv/yt-dlp could not play: the
+/// user's browser first, gentle-stream background music second, and the
+/// emergency text when neither is available.
+pub fn next_fallback(browser: bool, gentle_stream: bool) -> FallbackStep {
+    if browser {
+        FallbackStep::Browser
+    } else if gentle_stream {
+        FallbackStep::GentleStream
+    } else {
+        FallbackStep::Emergency
+    }
 }
 
 /// The media a playlist plays: the configured URL, as the user wrote it.
@@ -901,21 +936,54 @@ pub fn playlist_not_configured() -> String {
     )
 }
 
-/// What the model reads when `mpv` is not installed.
+/// What the model reads when `mpv` is not installed. The install request is
+/// reserved for the emergency text; by itself this is only why mpv was
+/// skipped and a fallback was tried instead.
 pub fn player_missing() -> String {
     format!(
-        "Música: no puedo poner música porque {PLAYER_PROGRAM} no está instalado. Pídele al \
-         usuario que lo instale (por ejemplo `sudo pacman -S mpv`)."
+        "Música: {PLAYER_PROGRAM} no está instalado, así que no tengo reproductor local para \
+         poner música."
     )
 }
 
 /// What the model reads when a search cannot resolve because `yt-dlp` is not
-/// installed: a playlist URL would still play, a search would not.
+/// installed: a playlist URL would still play, a search would not. The
+/// install request is reserved for the emergency text.
 pub fn downloader_missing() -> String {
     format!(
-        "Música: no puedo buscar en YouTube porque {DOWNLOADER_PROGRAM} no está instalado, y es \
-         lo que mpv usa para resolver las búsquedas. Una playlist configurada sí sonaría."
+        "Música: {DOWNLOADER_PROGRAM} no está instalado, así que mpv no puede resolver búsquedas \
+         en YouTube. Una playlist configurada sí sonaría."
     )
+}
+
+/// What the model reads when the fallback chain opened the YouTube search in
+/// the user's default browser.
+pub fn browser_fallback(query: &str) -> String {
+    format!(
+        "Música: abrí la búsqueda de YouTube en el navegador para «{}»; la música sigue ahí.",
+        query.trim()
+    )
+}
+
+/// What the model reads when the fallback chain put gentle-stream background
+/// music on instead, naming the piece when the player reported one.
+pub fn gentle_stream_fallback(title: Option<&str>) -> String {
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => {
+            format!("Música: puse música de fondo con gentle-stream («{title}»), así que ya suena.")
+        }
+        None => "Música: puse música de fondo con gentle-stream, así que ya suena.".to_owned(),
+    }
+}
+
+/// What the model reads when every music path is down: tell the user and wait
+/// instead of retrying forever. This is the one place the install hint lives.
+pub fn emergency() -> String {
+    "Música: no pude poner música por ninguna vía: mpv/yt-dlp no están disponibles o fallaron, \
+     el navegador no se pudo abrir y gentle-stream tampoco respondió. Dile al usuario que no hay \
+     música sonando y que revise si le falta instalar mpv, yt-dlp o el navegador; espera su \
+     respuesta en vez de reintentar."
+        .to_owned()
 }
 
 /// What the model reads when the player could not be started.

@@ -180,6 +180,15 @@ fn the_system_prompt_appends_taste_and_music_guidance_as_a_section() {
     assert!(prompt.contains("valoración negativa"), "{prompt}");
     assert!(prompt.contains("dile qué elegiste"), "{prompt}");
     assert!(prompt.contains("music_feedback"), "{prompt}");
+    // The autonomy rule: decide alone, chain alternatives, and ask only for
+    // installing software, high-risk/unknown actions, or the emergency.
+    assert!(prompt.contains("decide tú"), "{prompt}");
+    assert!(prompt.contains("encadena"), "{prompt}");
+    assert!(prompt.contains("sin pedir permiso"), "{prompt}");
+    assert!(prompt.contains("instalar software"), "{prompt}");
+    assert!(prompt.contains("riesgo alto"), "{prompt}");
+    assert!(prompt.contains("emergencia"), "{prompt}");
+    assert!(prompt.contains("espera"), "{prompt}");
 }
 
 #[test]
@@ -779,6 +788,73 @@ fn the_music_tools_need_the_player_and_the_downloader() {
 }
 
 #[test]
+fn the_fallback_decision_prefers_browser_then_gentle_stream_then_emergency() {
+    use music::FallbackStep;
+    // mpv/yt-dlp unavailable or failed, browser available: browser first.
+    assert_eq!(music::next_fallback(true, true), FallbackStep::Browser);
+    assert_eq!(music::next_fallback(true, false), FallbackStep::Browser);
+    // Browser unavailable: gentle-stream background music.
+    assert_eq!(
+        music::next_fallback(false, true),
+        FallbackStep::GentleStream
+    );
+    // Everything down: the emergency text.
+    assert_eq!(music::next_fallback(false, false), FallbackStep::Emergency);
+}
+
+#[test]
+fn a_youtube_search_url_percent_encodes_the_query() {
+    assert_eq!(
+        music::youtube_search_url("lofi hip hop"),
+        "https://www.youtube.com/results?search_query=lofi%20hip%20hop"
+    );
+    assert_eq!(
+        music::youtube_search_url("  música ñandú & más  "),
+        "https://www.youtube.com/results?search_query=m%C3%BAsica%20%C3%B1and%C3%BA%20%26%20m%C3%A1s"
+    );
+}
+
+#[test]
+fn the_fallback_texts_say_where_music_ended_up() {
+    let browser = music::browser_fallback("lofi hip hop");
+    assert!(
+        browser.contains("abrí la búsqueda de YouTube en el navegador"),
+        "{browser}"
+    );
+    assert!(browser.contains("lofi hip hop"), "{browser}");
+    let gentle = music::gentle_stream_fallback(Some("Cafe Rain"));
+    assert!(gentle.contains("gentle-stream"), "{gentle}");
+    assert!(gentle.contains("Cafe Rain"), "{gentle}");
+    let gentle_untitled = music::gentle_stream_fallback(None);
+    assert!(
+        gentle_untitled.contains("gentle-stream"),
+        "{gentle_untitled}"
+    );
+    assert!(!gentle_untitled.contains("«»"), "{gentle_untitled}");
+    let emergency = music::emergency();
+    assert!(emergency.contains("espera"), "{emergency}");
+    assert!(emergency.contains("reintentar"), "{emergency}");
+    assert!(
+        emergency.contains("mpv") && emergency.contains("yt-dlp"),
+        "{emergency}"
+    );
+    // Missing tools are not a dead-end that tells the model to ask for an
+    // install; the install hint belongs to the emergency text.
+    assert!(
+        !music::player_missing().contains("Pídele"),
+        "{}",
+        music::player_missing()
+    );
+    assert!(
+        !music::downloader_missing().contains("Pídele"),
+        "{}",
+        music::downloader_missing()
+    );
+    assert!(music::player_missing().contains("mpv"));
+    assert!(music::downloader_missing().contains("yt-dlp"));
+}
+
+#[test]
 fn the_music_texts_say_what_happened() {
     assert!(music::started(MPV_TITLE).contains(&format!("«{MPV_TITLE}»")));
     assert!(music::started_unconfirmed("«lofi hip hop»").contains("«lofi hip hop»"));
@@ -811,6 +887,29 @@ fn the_music_tool_specs_are_one_query_three_without_arguments_the_volume_and_fee
         .map(|spec| spec["function"]["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, music::TOOL_NAMES);
+    assert_eq!(music::TOOL_PLAY_MUSIC, "play_music");
+    let play_description = specs[0]["function"]["description"].as_str().unwrap();
+    assert!(play_description.contains("navegador"), "{play_description}");
+    assert!(
+        play_description.contains("gentle-stream"),
+        "{play_description}"
+    );
+    assert!(
+        play_description.contains("sin pedir permiso"),
+        "{play_description}"
+    );
+    assert!(
+        play_description.contains("instalar software"),
+        "{play_description}"
+    );
+    assert!(
+        play_description.contains("riesgo alto"),
+        "{play_description}"
+    );
+    assert!(
+        play_description.contains("emergencia"),
+        "{play_description}"
+    );
     assert_eq!(
         specs[0]["function"]["parameters"]["required"],
         json!(["query"])
@@ -1331,6 +1430,19 @@ fn launcher_tool_specs_take_an_app_name_and_a_url() {
 
     let open_url = &specs[1]["function"];
     assert_eq!(open_url["name"], "open_url");
+    let open_url_description = open_url["description"].as_str().unwrap();
+    assert!(
+        open_url_description.contains("música"),
+        "{open_url_description}"
+    );
+    assert!(
+        open_url_description.contains("YouTube"),
+        "{open_url_description}"
+    );
+    assert!(
+        open_url_description.contains("pregunta"),
+        "{open_url_description}"
+    );
     assert_eq!(
         open_url["parameters"]["properties"]["url"]["type"],
         "string"

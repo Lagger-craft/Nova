@@ -20,6 +20,7 @@ use gentle_core::llm::{
     ApiStyle, Config, LlmError, Message, ProviderConfig, Request, SseParser, StreamEvent, ToolCall,
     build_request,
 };
+use gentle_core::music as stream_music;
 use serde_json::Value;
 
 const ERROR_SNIPPET_CHARS: usize = 512;
@@ -44,6 +45,9 @@ const MUSIC_TIMEOUT: Duration = Duration::from_millis(music::TIMEOUT_MS);
 /// How often a play call looks again for the title of what it started: mpv
 /// names a search's track a second or two after the spawn.
 const MUSIC_POLL: Duration = Duration::from_millis(100);
+/// Cap for one gentle-stream fallback request: enough for `ctl start` to
+/// attach or start the background player without stalling the voice round.
+const GENTLE_TIMEOUT: Duration = Duration::from_secs(8);
 /// The file the assistant's music history lives in, inside the app data dir
 /// (`<data dir>/nova/`, next to `login-path.json`).
 const MUSIC_HISTORY_FILE: &str = "assistant-music-history.jsonl";
@@ -452,6 +456,38 @@ struct Player {
     exchange: Exchange,
 }
 
+/// gentle-stream background music: the resolved binary and the injected
+/// effect that runs one `ctl ... --json` request.
+type GentleRun = Rc<dyn Fn(&Path, &[String]) -> Result<String, String>>;
+
+struct Gentle {
+    program: PathBuf,
+    run: GentleRun,
+}
+
+/// What one play attempt produced: the sentence for the model and whether
+/// music is actually playing.
+struct PlayOutcome {
+    reply: String,
+    played: bool,
+}
+
+impl PlayOutcome {
+    fn played(reply: String) -> Self {
+        Self {
+            reply,
+            played: true,
+        }
+    }
+
+    fn failed(reply: String) -> Self {
+        Self {
+            reply,
+            played: false,
+        }
+    }
+}
+
 /// Every audio file under `dir`, sorted by name (and path for a tie) so a
 /// query's pick is stable across runs: the folder itself and its subfolders,
 /// never a hidden one (Syncthing's `.stfolder`, thumbnails). A folder that
@@ -514,6 +550,7 @@ struct Music {
     local_dir: Option<PathBuf>,
     player: Option<PathBuf>,
     downloader: Option<PathBuf>,
+    gentle: Option<Gentle>,
     io: Player,
     history: Option<PathBuf>,
 }
@@ -541,6 +578,10 @@ impl Music {
             local_dir: Some(music::local_dir()),
             player: player_binary(),
             downloader: downloader_binary(),
+            gentle: gentle_stream_binary().map(|program| Gentle {
+                program,
+                run: Rc::new(run_gentle_ctl),
+            }),
             io: Player {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
@@ -570,28 +611,87 @@ impl Music {
         }
     }
 
-    fn play_search(&self, arguments: &Value) -> String {
-        let query = assistant::search_query(arguments);
-        if self.player.is_none() {
-            if let Some(query) = query.as_deref() {
-                self.record(query, None, music_history::Outcome::Failed);
-            }
-            return music::player_missing();
-        }
-        let Some(query) = query else {
+    fn play_search(&self, arguments: &Value, launcher: &Launcher) -> String {
+        let Some(query) = assistant::search_query(arguments) else {
             return music::missing_query();
         };
         // The local folder first: a track it names plays from disk and needs
-        // no downloader at all.
-        if let Some(track) = self.local_track(&query) {
-            let media = track.path.display().to_string();
-            return self.play(&media, &format!("«{}»", track.name), &query);
+        // no downloader at all. mpv missing skips both local and yt-dlp and
+        // continues with the fallbacks below.
+        if self.player.is_some() {
+            if let Some(track) = self.local_track(&query) {
+                let media = track.path.display().to_string();
+                let outcome = self.play(&media, &format!("«{}»", track.name), &query);
+                if outcome.played {
+                    return outcome.reply;
+                }
+            }
+            if self.downloader.is_some() {
+                let outcome =
+                    self.play(&music::search_media(&query), &format!("«{query}»"), &query);
+                if outcome.played {
+                    return outcome.reply;
+                }
+            }
         }
-        if self.downloader.is_none() {
-            self.record(&query, None, music_history::Outcome::Failed);
-            return music::downloader_missing();
+        // Mechanical fallbacks: YouTube search in the browser first, then
+        // gentle-stream background music, and only then the emergency.
+        let browser = launcher.can_open_pages();
+        match music::next_fallback(browser, self.gentle.is_some()) {
+            music::FallbackStep::Browser => {
+                let url = music::youtube_search_url(&query);
+                match launcher.open_page(&url) {
+                    Ok(()) => {
+                        self.record(&query, None, music_history::Outcome::Played);
+                        music::browser_fallback(&query)
+                    }
+                    Err(_) if self.gentle.is_some() => self.gentle_fallback(&query),
+                    Err(_) => {
+                        self.record(&query, None, music_history::Outcome::Failed);
+                        music::emergency()
+                    }
+                }
+            }
+            music::FallbackStep::GentleStream => self.gentle_fallback(&query),
+            music::FallbackStep::Emergency => {
+                self.record(&query, None, music_history::Outcome::Failed);
+                music::emergency()
+            }
         }
-        self.play(&music::search_media(&query), &format!("«{query}»"), &query)
+    }
+
+    /// gentle-stream background music as the last fallback, or the emergency
+    /// text when the player cannot start. Exactly one history outcome is
+    /// recorded here: Played on success, Failed only for the final emergency.
+    fn gentle_fallback(&self, query: &str) -> String {
+        match self.start_gentle() {
+            Ok(state) => {
+                let title = Some(state.name.trim()).filter(|name| !name.is_empty());
+                self.record(query, title, music_history::Outcome::Played);
+                music::gentle_stream_fallback(title)
+            }
+            Err(_) => {
+                self.record(query, None, music_history::Outcome::Failed);
+                music::emergency()
+            }
+        }
+    }
+
+    /// `gentle-stream ctl start --json`, parsed with the shared machine
+    /// envelope in `gentle_core::music`.
+    fn start_gentle(&self) -> Result<stream_music::MusicState, String> {
+        let Some(gentle) = self.gentle.as_ref() else {
+            return Err("gentle-stream no está instalado".into());
+        };
+        let args = stream_music::ctl_args("start", None);
+        let stdout = (gentle.run)(&gentle.program, &args)?;
+        match stream_music::parse_ctl(&stdout) {
+            Ok(Some(state)) => Ok(state),
+            Ok(None) | Err(stream_music::CtlError::NothingPlaying) => {
+                Err("gentle-stream no quedó sonando".into())
+            }
+            Err(error) => Err(format!("gentle-stream falló: {error:?}")),
+        }
     }
 
     /// The local track this query plays, when the configured folder has one:
@@ -618,13 +718,19 @@ impl Music {
             return music::playlist_not_configured();
         };
         let media = music::playlist_media(url);
-        self.play(&media, "tu playlist", &media)
+        let outcome = self.play(&media, "tu playlist", &media);
+        if !outcome.played {
+            self.record(&media, None, music_history::Outcome::Failed);
+        }
+        outcome.reply
     }
 
     /// The one shared player: replace what it plays when it answers, start one
-    /// when nothing is listening on the socket. Every outcome is recorded in
-    /// the history; a failed append never fails the tool call.
-    fn play(&self, media: &str, source: &str, history_source: &str) -> String {
+    /// when nothing is listening on the socket. Success is recorded here; a
+    /// failed attempt records nothing so the search chain can try the next
+    /// alternative and record only the final outcome. A failed append never
+    /// fails the tool call.
+    fn play(&self, media: &str, source: &str, history_source: &str) -> PlayOutcome {
         let deadline = Deadline::new();
         let current = match self.ask(&deadline, 1, &music::path_request(1)) {
             Ok(Answer::Done(data)) => Some(music::data_text(data.as_ref())),
@@ -632,10 +738,7 @@ impl Music {
             Ok(Answer::Failed(_)) => Some(None),
             Err(ExchangeError::Dead(_)) => None,
             // A player that hangs is not a player to start beside itself.
-            Err(ExchangeError::Timeout) => {
-                self.record(history_source, None, music_history::Outcome::Failed);
-                return music::timeout();
-            }
+            Err(ExchangeError::Timeout) => return PlayOutcome::failed(music::timeout()),
         };
         let Some(current) = current else {
             return self.start(media, source, history_source, &deadline);
@@ -643,7 +746,7 @@ impl Music {
         // What is already playing is what was asked for: leave it alone.
         if current.as_deref() == Some(media) {
             let title = music::resolved_title(self.title(&deadline, 2));
-            return music::already_playing(title.as_deref());
+            return PlayOutcome::played(music::already_playing(title.as_deref()));
         }
         let before = self.title(&deadline, 2);
         let request = music::loadfile_request(3, media, music::LoadMode::Replace);
@@ -655,16 +758,10 @@ impl Music {
                     title.as_deref(),
                     music_history::Outcome::Replaced,
                 );
-                answer
+                PlayOutcome::played(answer)
             }
-            Ok(Answer::Failed(detail)) => {
-                self.record(history_source, None, music_history::Outcome::Failed);
-                music::failed(&detail)
-            }
-            Err(ExchangeError::Timeout) => {
-                self.record(history_source, None, music_history::Outcome::Failed);
-                music::timeout()
-            }
+            Ok(Answer::Failed(detail)) => PlayOutcome::failed(music::failed(&detail)),
+            Err(ExchangeError::Timeout) => PlayOutcome::failed(music::timeout()),
             // It died between the two requests: start a fresh instance.
             Err(ExchangeError::Dead(_)) => self.start(media, source, history_source, &deadline),
         }
@@ -677,14 +774,12 @@ impl Music {
         source: &str,
         history_source: &str,
         deadline: &Deadline,
-    ) -> String {
+    ) -> PlayOutcome {
         let Some(player) = self.player.as_deref() else {
-            self.record(history_source, None, music_history::Outcome::Failed);
-            return music::player_missing();
+            return PlayOutcome::failed(music::player_missing());
         };
         if let Err(error) = (self.io.spawn)(player, &self.socket, media) {
-            self.record(history_source, None, music_history::Outcome::Failed);
-            return music::spawn_failed(&error.to_string());
+            return PlayOutcome::failed(music::spawn_failed(&error.to_string()));
         }
         let (answer, title) = self.started(None, source, deadline, 1);
         self.record(
@@ -692,7 +787,7 @@ impl Music {
             title.as_deref(),
             music_history::Outcome::Played,
         );
-        answer
+        PlayOutcome::played(answer)
     }
 
     /// What the model reads after a play, plus the title it resolved (when mpv
@@ -1007,6 +1102,94 @@ fn downloader_binary() -> Option<PathBuf> {
     None
 }
 
+/// `gentle-stream` when it is installed: the app's own toolchain copy, the
+/// one on the PATH, or Gentle Shell's bundled install.
+#[cfg(unix)]
+fn gentle_stream_binary() -> Option<PathBuf> {
+    let app = crate::shared::data_dir::app()
+        .map(|dir| {
+            dir.join("toolchain")
+                .join("music")
+                .join("bin")
+                .join(stream_music::PROGRAM)
+        })
+        .filter(|path| path.is_file());
+    app.or_else(|| pi_rpc::find_program(stream_music::PROGRAM))
+        .or_else(|| {
+            dirs::home_dir()
+                .map(|home| {
+                    home.join(".gentle-shell")
+                        .join("music")
+                        .join("bin")
+                        .join(stream_music::PROGRAM)
+                })
+                .filter(|path| path.is_file())
+        })
+}
+
+#[cfg(not(unix))]
+fn gentle_stream_binary() -> Option<PathBuf> {
+    None
+}
+
+/// One `gentle-stream` ctl process, bounded by [`GENTLE_TIMEOUT`]. The
+/// process's stdout is returned whole so `parse_ctl` can interpret its
+/// envelope; stderr is only the error detail when there is no envelope.
+fn run_gentle_ctl(program: &Path, args: &[String]) -> Result<String, String> {
+    use std::process::Stdio;
+
+    let mut child = pi_rpc::command(program)
+        .args(args)
+        .env("PATH", pi_rpc::child_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("gentle-stream no arrancó: {error}"))?;
+    let stdout = child.stdout.take().map(drain_pipe);
+    let stderr = child.stderr.take().map(drain_pipe);
+    let deadline = Instant::now() + GENTLE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("gentle-stream no respondió a tiempo".into());
+            }
+            Err(error) => return Err(format!("gentle-stream falló: {error}")),
+        }
+    };
+    let stdout = stdout.and_then(|pipe| pipe.join().ok()).unwrap_or_default();
+    let stderr = stderr.and_then(|pipe| pipe.join().ok()).unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    if !stdout.trim().is_empty() {
+        return Ok(stdout);
+    }
+    let detail = String::from_utf8_lossy(&stderr)
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .map(str::to_owned);
+    Err(detail.unwrap_or_else(|| {
+        if status.success() {
+            "gentle-stream no respondió".into()
+        } else {
+            "gentle-stream falló".into()
+        }
+    }))
+}
+
+/// Read one child pipe to the end on its own thread so neither pipe fills
+/// while the other waits.
+fn drain_pipe(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
 /// Start one detached player on `media`: its own process group, no terminal
 /// and no output, so music keeps playing while the app lives and leaves
 /// nothing to read when it does not.
@@ -1187,6 +1370,29 @@ impl Launcher {
         if !launcher::allowed_url(&url) {
             return launcher::url_rejected();
         }
+        match self.open_page(&url) {
+            Ok(()) => launcher::url_opened(&url),
+            Err(error) => error,
+        }
+    }
+
+    /// Whether this platform has a browser-opening path at all. The music
+    /// fallback chain uses it to decide between the browser, gentle-stream
+    /// and the emergency text.
+    fn can_open_pages(&self) -> bool {
+        self.platform != Platform::Other
+    }
+
+    /// Open one already-validated http(s) URL with the desktop launcher. The
+    /// same `allowed_url` gate `open_url` uses applies here, so the music
+    /// fallback can never hand the browser a non-web scheme.
+    fn open_page(&self, url: &str) -> Result<(), String> {
+        if self.platform == Platform::Other {
+            return Err(launcher::unsupported_platform());
+        }
+        if !launcher::allowed_url(url) {
+            return Err(launcher::url_rejected());
+        }
         // The system's default browser without a GPUI context: the app's own
         // `platform::browsers::open` needs a catalogued browser located on
         // disk and `cx.open_url` needs the window, so the desktop launcher
@@ -1195,13 +1401,10 @@ impl Launcher {
         let program = match self.platform {
             Platform::Linux => Path::new("xdg-open"),
             Platform::MacOs => Path::new("open"),
-            Platform::Other => return launcher::unsupported_platform(),
+            Platform::Other => return Err(launcher::unsupported_platform()),
         };
-        self.launch_with(
-            program,
-            std::slice::from_ref(&url),
-            &launcher::url_opened(&url),
-        )
+        (self.launch)(program, std::slice::from_ref(&url.to_owned()))
+            .map_err(|error| launcher::spawn_failed(&error.to_string()))
     }
 
     fn launch_with(&self, program: &Path, args: &[String], success: &str) -> String {
@@ -1334,7 +1537,7 @@ impl AssistantTools {
         match name {
             assistant::TOOL_GET_WEATHER => self.weather(),
             assistant::TOOL_WEB_SEARCH => self.search(arguments),
-            music::TOOL_PLAY_MUSIC => self.music.play_search(arguments),
+            music::TOOL_PLAY_MUSIC => self.music.play_search(arguments, &self.launcher),
             music::TOOL_PLAY_PLAYLIST => self.music.play_playlist(),
             music::TOOL_MUSIC_STOP => self.music.stop(),
             music::TOOL_MUSIC_NEXT => self.music.next(),
@@ -2286,6 +2489,7 @@ mod tests {
             local_dir: None,
             player: player.then(|| PathBuf::from("/usr/bin/mpv")),
             downloader: downloader.then(|| PathBuf::from("/home/quien/.local/bin/yt-dlp")),
+            gentle: None,
             io: Player { spawn, exchange },
             history: None,
         };
@@ -2362,11 +2566,31 @@ mod tests {
 
     fn tools_with_launcher(launcher: Launcher) -> AssistantTools {
         let (music, _, _) = music_with(None, false, false, Vec::new());
+        tools_with_music_and_launcher(music, launcher)
+    }
+
+    fn tools_with_music_and_launcher(music: Music, launcher: Launcher) -> AssistantTools {
         AssistantTools {
             city: None,
             place: Mutex::new(None),
             music,
             launcher,
+        }
+    }
+
+    type GentleLog = Rc<RefCell<Vec<(PathBuf, Vec<String>)>>>;
+
+    /// A fake gentle-stream player: records every ctl call and answers the
+    /// scripted stdout or error.
+    fn gentle_with(reply: Result<&'static str, &'static str>, log: GentleLog) -> Gentle {
+        let reply = reply.map(str::to_owned).map_err(str::to_owned);
+        Gentle {
+            program: PathBuf::from("/usr/bin/gentle-stream"),
+            run: Rc::new(move |program: &Path, args: &[String]| {
+                log.borrow_mut()
+                    .push((program.to_path_buf(), args.to_vec()));
+                reply.clone()
+            }),
         }
     }
 
@@ -2574,16 +2798,18 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_player_or_downloader_is_a_sentence_not_a_spawn() {
+    fn a_missing_player_or_downloader_falls_back_without_a_spawn() {
         let (music, requests, spawns) = music_with(None, false, false, Vec::new());
-        let tools = tools_with(music);
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
         assert_eq!(
             tools.run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi" })
             ),
-            music::player_missing()
+            music::browser_fallback("lofi")
         );
+        assert_eq!(launches.borrow().len(), 1);
         assert_eq!(
             tools.run(music::TOOL_PLAY_PLAYLIST, &serde_json::json!({})),
             music::player_missing()
@@ -2592,16 +2818,19 @@ mod tests {
         assert!(requests.borrow().is_empty());
 
         // A player without the downloader can still play a configured URL,
-        // never a search.
+        // while a search falls back to the browser without spawning mpv.
         let (music, requests, spawns) =
             music_with(Some("https://radio.test/live"), true, false, Vec::new());
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
         assert_eq!(
-            tools_with(music).run(
+            tools.run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi" })
             ),
-            music::downloader_missing()
+            music::browser_fallback("lofi")
         );
+        assert_eq!(launches.borrow().len(), 1);
         assert!(spawns.borrow().is_empty());
         assert!(requests.borrow().is_empty());
     }
@@ -2642,17 +2871,19 @@ mod tests {
     }
 
     #[test]
-    fn a_query_the_folder_does_not_have_still_needs_the_downloader() {
+    fn a_query_the_folder_does_not_have_falls_back_without_spawning() {
         let folder = local_folder(&["3AM - ALBA.opus"]);
         let (mut music, _, spawns) = music_with(None, true, false, Vec::new());
         music.local_dir = Some(folder.path().to_path_buf());
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
         assert_eq!(
-            tools_with(music).run(
+            tools_with_music_and_launcher(music, launcher).run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi hip hop" })
             ),
-            music::downloader_missing()
+            music::browser_fallback("lofi hip hop")
         );
+        assert_eq!(launches.borrow().len(), 1);
         assert!(spawns.borrow().is_empty());
     }
 
@@ -2685,6 +2916,194 @@ mod tests {
     }
 
     #[test]
+    fn play_music_with_no_mpv_opens_the_youtube_search_in_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, requests, spawns) = music_with(None, false, false, Vec::new());
+        music.history = Some(history.clone());
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "  lofi hip hop " }),
+        );
+
+        assert_eq!(answer, music::browser_fallback("lofi hip hop"));
+        assert_eq!(
+            *launches.borrow(),
+            vec![(
+                PathBuf::from("xdg-open"),
+                vec!["https://www.youtube.com/results?search_query=lofi%20hip%20hop".to_owned()],
+            )]
+        );
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+        let entries = music_history::load(&history);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "lofi hip hop");
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+    }
+
+    #[test]
+    fn play_music_without_yt_dlp_opens_the_youtube_search_in_the_browser() {
+        let (music, requests, spawns) = music_with(None, true, false, Vec::new());
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert_eq!(answer, music::browser_fallback("lofi hip hop"));
+        assert_eq!(launches.borrow().len(), 1);
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_mpv_play_falls_back_to_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, requests, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Ok(Answer::Done(Some(serde_json::json!(
+                    "https://www.youtube.com/watch?v=otra"
+                )))),
+                Ok(Answer::Done(Some(serde_json::json!("otra cosa")))),
+                Ok(Answer::Failed("invalid parameter".to_owned())),
+            ],
+        );
+        music.history = Some(history.clone());
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert_eq!(answer, music::browser_fallback("lofi hip hop"));
+        assert_eq!(launches.borrow().len(), 1);
+        assert_eq!(commands(&requests).len(), 3);
+        assert!(spawns.borrow().is_empty());
+        let entries = music_history::load(&history);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+    }
+
+    #[test]
+    fn a_browser_that_cannot_open_falls_back_to_gentle_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, _, _) = music_with(None, false, false, Vec::new());
+        music.history = Some(history.clone());
+        let log: GentleLog = Rc::new(RefCell::new(Vec::new()));
+        music.gentle = Some(gentle_with(
+            Ok(
+                r#"{"ok": true, "running": true, "playing": true, "volume": 80, "name": "Cafe Rain", "genre": "jazz", "mood": "rainy cafe"}"#,
+            ),
+            log.clone(),
+        ));
+        let (launcher, launches) = launcher_with(
+            Platform::Linux,
+            Vec::new(),
+            Some("no such file or directory"),
+        );
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert_eq!(answer, music::gentle_stream_fallback(Some("Cafe Rain")));
+        assert_eq!(launches.borrow().len(), 1, "browser was tried first");
+        assert_eq!(
+            *log.borrow(),
+            vec![(
+                PathBuf::from("/usr/bin/gentle-stream"),
+                vec!["ctl".to_owned(), "start".to_owned(), "--json".to_owned()],
+            )]
+        );
+        let entries = music_history::load(&history);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+        assert_eq!(entries[0].title, "Cafe Rain");
+    }
+
+    #[test]
+    fn when_every_path_is_down_the_answer_is_the_emergency_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, requests, spawns) = music_with(None, false, false, Vec::new());
+        music.history = Some(history.clone());
+        let log: GentleLog = Rc::new(RefCell::new(Vec::new()));
+        music.gentle = Some(gentle_with(
+            Err("gentle-stream did not answer"),
+            log.clone(),
+        ));
+        let (launcher, launches) = launcher_with(
+            Platform::Linux,
+            Vec::new(),
+            Some("no such file or directory"),
+        );
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert_eq!(answer, music::emergency());
+        assert_eq!(launches.borrow().len(), 1);
+        assert_eq!(log.borrow().len(), 1);
+        assert!(requests.borrow().is_empty());
+        assert!(spawns.borrow().is_empty());
+        let entries = music_history::load(&history);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, "lofi hip hop");
+        assert_eq!(entries[0].outcome, music_history::Outcome::Failed);
+    }
+
+    #[test]
+    fn a_working_mpv_never_tries_the_browser_or_gentle_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("assistant-music-history.jsonl");
+        let (mut music, _, spawns) = music_with(
+            None,
+            true,
+            true,
+            vec![
+                Err(ExchangeError::Dead("no such file".into())),
+                Ok(Answer::Done(Some(serde_json::json!(TITLE)))),
+            ],
+        );
+        music.history = Some(history.clone());
+        let log: GentleLog = Rc::new(RefCell::new(Vec::new()));
+        music.gentle = Some(gentle_with(Ok("should not be called"), log.clone()));
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let tools = tools_with_music_and_launcher(music, launcher);
+
+        let answer = tools.run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi hip hop" }),
+        );
+
+        assert_eq!(answer, music::started(TITLE));
+        assert_eq!(*spawns.borrow(), vec!["ytdl://ytsearch1:lofi hip hop"]);
+        assert!(launches.borrow().is_empty());
+        assert!(log.borrow().is_empty());
+        let entries = music_history::load(&history);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, music_history::Outcome::Played);
+    }
+
+    #[test]
     fn the_local_scan_keeps_audio_and_skips_hidden_folders() {
         let folder = local_folder(&["a.opus", "cover.png", "nota.txt"]);
         let hidden = folder.path().join(".stfolder");
@@ -2701,11 +3120,7 @@ mod tests {
 
     #[test]
     fn a_player_that_never_answers_times_out_without_a_second_one() {
-        for tool in [
-            music::TOOL_PLAY_MUSIC,
-            music::TOOL_MUSIC_STOP,
-            music::TOOL_MUSIC_NEXT,
-        ] {
+        for tool in [music::TOOL_MUSIC_STOP, music::TOOL_MUSIC_NEXT] {
             let (music, _, spawns) =
                 music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
             let answer = tools_with(music).run(tool, &serde_json::json!({ "query": "lofi" }));
@@ -2713,6 +3128,18 @@ mod tests {
             // A player that hangs is not a player to start beside itself.
             assert!(spawns.borrow().is_empty(), "{tool}");
         }
+
+        // A hanging play still never starts a second mpv; it chains to the
+        // browser instead.
+        let (music, _, spawns) = music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let answer = tools_with_music_and_launcher(music, launcher).run(
+            music::TOOL_PLAY_MUSIC,
+            &serde_json::json!({ "query": "lofi" }),
+        );
+        assert_eq!(answer, music::browser_fallback("lofi"));
+        assert_eq!(launches.borrow().len(), 1);
+        assert!(spawns.borrow().is_empty());
     }
 
     #[test]
@@ -2733,13 +3160,15 @@ mod tests {
                 Ok(Answer::Failed("invalid parameter".to_owned())),
             ],
         );
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
         assert_eq!(
-            tools_with(music).run(
+            tools_with_music_and_launcher(music, launcher).run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi" })
             ),
-            music::failed("invalid parameter")
+            music::browser_fallback("lofi")
         );
+        assert_eq!(launches.borrow().len(), 1);
     }
 
     #[test]
@@ -2770,7 +3199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_that_fails_is_a_sentence() {
+    fn a_spawn_that_fails_falls_back_to_the_browser_as_a_sentence() {
         let (mut music, _, _) = music_with(
             None,
             true,
@@ -2779,11 +3208,13 @@ mod tests {
         );
         music.io.spawn =
             Rc::new(|_: &Path, _: &Path, _: &str| Err(std::io::Error::other("permission denied")));
-        let answer = tools_with(music).run(
+        let (launcher, launches) = launcher_with(Platform::Linux, Vec::new(), None);
+        let answer = tools_with_music_and_launcher(music, launcher).run(
             music::TOOL_PLAY_MUSIC,
             &serde_json::json!({ "query": "lofi" }),
         );
-        assert_eq!(answer, music::spawn_failed("permission denied"));
+        assert_eq!(answer, music::browser_fallback("lofi"));
+        assert_eq!(launches.borrow().len(), 1);
     }
 
     // ---- music memory (S1/S2/S3): history outcomes, feedback and prompt --
@@ -2864,26 +3295,29 @@ mod tests {
             music::started("Lista de casa")
         );
 
-        // Timeout, missing downloader and a failed spawn are Failed entries.
+        // Timeout, missing downloader and a failed spawn with no fallback left
+        // are one Failed emergency entry each.
         let (mut music, _, _) = music_with(None, true, true, vec![Err(ExchangeError::Timeout)]);
         music.history = Some(path.clone());
+        let (launcher, _) = launcher_with(Platform::Other, Vec::new(), None);
         assert_eq!(
-            tools_with(music).run(
+            tools_with_music_and_launcher(music, launcher).run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi" })
             ),
-            music::timeout()
+            music::emergency()
         );
 
         let (mut music, _, _) =
             music_with(Some("https://radio.test/live"), true, false, Vec::new());
         music.history = Some(path.clone());
+        let (launcher, _) = launcher_with(Platform::Other, Vec::new(), None);
         assert_eq!(
-            tools_with(music).run(
+            tools_with_music_and_launcher(music, launcher).run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "lofi" })
             ),
-            music::downloader_missing()
+            music::emergency()
         );
 
         let (mut music, _, _) = music_with(
@@ -2895,12 +3329,13 @@ mod tests {
         music.history = Some(path.clone());
         music.io.spawn =
             Rc::new(|_: &Path, _: &Path, _: &str| Err(std::io::Error::other("permission denied")));
+        let (launcher, _) = launcher_with(Platform::Other, Vec::new(), None);
         assert_eq!(
-            tools_with(music).run(
+            tools_with_music_and_launcher(music, launcher).run(
                 music::TOOL_PLAY_MUSIC,
                 &serde_json::json!({ "query": "electro" })
             ),
-            music::spawn_failed("permission denied")
+            music::emergency()
         );
 
         let entries = music_history::load(&path);
@@ -3551,6 +3986,7 @@ mod tests {
             local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
+            gentle: None,
             io: Player {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
@@ -3568,7 +4004,10 @@ mod tests {
         assert_eq!(unset, music::playlist_not_configured());
 
         // A search: mpv starts detached and resolves the top result.
-        let started = music.play_search(&serde_json::json!({ "query": "lofi hip hop" }));
+        let started = music.play_search(
+            &serde_json::json!({ "query": "lofi hip hop" }),
+            &no_launcher(),
+        );
         eprintln!("nova: {started}");
         assert!(started.starts_with("Música: "), "{started}");
 
@@ -3619,6 +4058,7 @@ mod tests {
             local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
+            gentle: None,
             io: Player {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),
@@ -3633,7 +4073,7 @@ mod tests {
         // No playlist configured, exactly like the S4 flow.
         assert_eq!(music.play_playlist(), music::playlist_not_configured());
 
-        let started = music.play_search(&serde_json::json!({ "query": "lofi" }));
+        let started = music.play_search(&serde_json::json!({ "query": "lofi" }), &no_launcher());
         eprintln!("nova: {started}");
         assert!(started.starts_with("Música: "), "{started}");
 
@@ -3713,6 +4153,7 @@ mod tests {
             local_dir: None,
             player: player_binary(),
             downloader: downloader_binary(),
+            gentle: None,
             io: Player {
                 spawn: Rc::new(spawn_detached),
                 exchange: Rc::new(exchange),

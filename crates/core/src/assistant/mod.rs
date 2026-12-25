@@ -68,7 +68,13 @@ const CLOCK_RULE: &str =
 const MUSIC_GUIDANCE: &str = "Cuando el usuario pida música sin nombrar un género, un artista ni una \
 canción, elige tú la pista: que sea diferente de lo que pusiste recientemente, prefiriendo lo que le gustó \
 y evitando lo que recibió una valoración negativa, y dile qué elegiste. Cuando exprese que le gusta o no \
-le gusta la canción actual o la última que pusiste, llama a music_feedback.";
+le gusta la canción actual o la última que pusiste, llama a music_feedback. Cuando tengas que poner música, \
+decide tú dónde y cómo reproducirla sin pedir permiso y encadena las alternativas mecánicas si una falla o \
+no está disponible (local, yt-dlp/mpv, abrir la búsqueda de YouTube en el navegador y gentle-stream de \
+fondo). Solo pide permiso o deja el paso al usuario cuando haya que instalar software (mpv, yt-dlp, \
+sudo/xbps), cuando la acción sea de riesgo alto o fuera de lo conocido (URLs que no son de música, \
+aplicaciones desconocidas, cambios de configuración del sistema) o cuando todo esté roto (emergencia: \
+nada suena y todas las vías fallaron; avísale y espera, no reintentes).";
 
 /// The `tools` array of a request, in the wire shape both dialects of
 /// `gentle_core::llm` serialize today, so the model knows what it can call:

@@ -69,6 +69,20 @@ pub enum CtlError {
     Malformed,
 }
 
+/// The gentle-stream program the app drives through its `ctl` CLI.
+pub const PROGRAM: &str = "gentle-stream";
+
+/// One `gentle-stream` action as the app invokes it: `ctl <action> [value]
+/// --json`. `value` is one argument (the mood text may contain spaces).
+pub fn ctl_args(action: &str, value: Option<&str>) -> Vec<String> {
+    let mut args = vec!["ctl".to_owned(), action.to_owned()];
+    if let Some(value) = value {
+        args.push(value.to_owned());
+    }
+    args.push("--json".to_owned());
+    args
+}
+
 /// Parse one `ctl --json` answer into the player's state.
 ///
 /// `Ok(None)` means nothing is playing (`running: false`). The
@@ -133,6 +147,15 @@ pub fn cache_dir(cache: Option<&OsStr>, home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctl_args_build_the_machine_envelope_request() {
+        assert_eq!(ctl_args("start", None), ["ctl", "start", "--json"]);
+        assert_eq!(
+            ctl_args("volume", Some("60")),
+            ["ctl", "volume", "60", "--json"]
+        );
+    }
 
     #[test]
     fn parses_a_running_snapshot_and_clears_unsupported_fields() {

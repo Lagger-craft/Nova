@@ -51,7 +51,10 @@ pub fn tool_specs() -> Vec<Value> {
             "function": {
                 "name": TOOL_OPEN_URL,
                 "description": "Abre una página web en el navegador predeterminado del usuario. \
-                                Solo enlaces http o https.",
+                                Solo enlaces http o https. Si el usuario pidió música y mpv o \
+                                yt-dlp no pueden, abre sin preguntar la búsqueda de YouTube en \
+                                el navegador; para cualquier otro enlace que no sea de música, \
+                                pregunta primero si es de riesgo alto o fuera de lo conocido.",
                 "parameters": {
                     "type": "object",
                     "properties": {

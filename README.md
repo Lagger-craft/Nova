@@ -170,10 +170,19 @@ players. "Subí el volumen", "ponela al 40 %" and "silenciá la música" move
 that player's own volume (0–130, in steps of 15) or mute it; the app prepares
 and speaks the percentage that really ended up set, and it never touches the
 system volume. One detached `mpv` serves the whole session on
-`$XDG_RUNTIME_DIR/nova-mpv.sock`; without `mpv`, or with a playlist nobody
-configured, the assistant says so instead of pretending to play something,
-and with nothing playing a volume command answers that instead of starting a
-player of its own.
+`$XDG_RUNTIME_DIR/nova-mpv.sock`. `play_music` decides by itself and chains
+its alternatives instead of stopping at a missing tool: local or `yt-dlp`
+first, then the query's YouTube search opened in the default browser, then
+gentle-stream background music, and only when every path is down the
+emergency sentence that tells the model to inform the user and wait rather
+than retrying; with nothing playing a volume command answers that instead
+of starting a player of its own. Every attempt still records one history
+outcome, with `failed` only for that final emergency. The assistant's
+guidance keeps it autonomous and asks the user only to install software
+(`mpv`, `yt-dlp`, `sudo`/`xbps`), for high-risk or unknown actions (non-music
+URLs, unknown apps, system configuration changes), or in that emergency; with
+a playlist nobody configured it says so instead of pretending to play
+something.
 
 Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 (the bundle's license forbids redistributing the original files).

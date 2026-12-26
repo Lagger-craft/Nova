@@ -196,6 +196,71 @@ something.
 Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
 (the bundle's license forbids redistributing the original files).
 
+## Installing by distribution
+
+Full build requirements are listed in [docs/install.md](docs/install.md).
+Pick your distribution:
+
+- [Arch-based](#arch-based-arch-manjaro-cachyos)
+- [Void Linux](#void-linux)
+- [NixOS](#nixos)
+
+### Arch-based (Arch, Manjaro, CachyOS)
+
+Build dependencies:
+
+```bash
+sudo pacman -S --needed rust pkgconf gtk3 webkit2gtk-4.1 gst-plugins-base gst-plugins-good glib2 openssl alsa-lib vulkan-icd-loader wayland libxkbcommon fontconfig
+```
+
+Then build from source:
+
+```bash
+cargo build --release
+```
+
+Or install from the AUR (`nova`) with an AUR helper. The optional voice tools
+(`voxtype`, `mpv`, `yt-dlp`) are also on the AUR.
+
+### Void Linux
+
+Build dependencies:
+
+```bash
+sudo xbps-install -S rust pkg-config gtk3-devel webkit2gtk-devel gstreamer-devel gst-plugins-base-devel glib-devel openssl-devel alsa-lib-devel wayland-devel libxkbcommon-devel fontconfig-devel
+```
+
+Then build from source:
+
+```bash
+cargo build --release
+```
+
+The binary lands in `target/release/nova`; `packaging/linux/` has the
+`.desktop` entry if you want a launcher.
+
+### NixOS
+
+A `flake.nix` ships in the repository. Try, install or build with:
+
+```bash
+nix run /path/to/Nova
+nix profile install /path/to/Nova
+nix build /path/to/Nova
+```
+
+Or add it to your system flake as an input:
+
+```nix
+inputs.nova.url = "path:/home/<you>/Projects/Nova";   # or git+https once published
+# configuration.nix:
+environment.systemPackages = [ inputs.nova.packages.x86_64-linux.default ];
+```
+
+For development (`nix develop` gives you Rust, Node.js and every runtime
+library on `LD_LIBRARY_PATH`), the system-flake integration and the packaging
+gotchas, see [docs/nixos.md](docs/nixos.md).
+
 ## Building and running
 
 ```bash

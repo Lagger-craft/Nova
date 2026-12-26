@@ -1,11 +1,29 @@
+<div align="center">
+
+<img src="packaging/icons/icon-512.png" width="140" alt="Nova" />
+
 # Nova
 
-Nova is a personal assistant app built on top of
+**A personal assistant that lives on your desktop** — waifu overlay, local
+voice, push-to-talk and a full coding workspace, in one native Rust app.
+
+[![Rust](https://img.shields.io/badge/Rust-GPUI%20%2B%20gpui--kit-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blueviolet)](docs/install.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](#license)
+[![Status](https://img.shields.io/badge/status-WIP%20·%20nova--native--rebuild-orange)](#status)
+
+[Features](#features) · [Quick start](#quick-start) ·
+[Install](#installing-by-distribution) · [Docs](docs/README.md) ·
+[Credits](CREDITS.md)
+
+</div>
+
+Nova is built on top of
 [Gentle Shell GPUI](https://github.com/Gentleman-Programming/gentle-shell-gpui):
-a native Rust (GPUI + gpui-kit) desktop app that keeps the base workspace
-(workspaces, panes, Git, in-app browser) and adds a persistent assistant on top
-of it — a waifu overlay that reacts while it speaks, local voice (speech to
-text and text to speech) and a push-to-talk global hotkey.
+it keeps the base workspace (workspaces, panes, Git, in-app browser) and adds a
+persistent assistant on top of it — a waifu overlay that reacts while she
+speaks, local voice (speech to text and text to speech) and a push-to-talk
+global hotkey.
 
 > **Credits**: Nova is a fork of Gentle Shell GPUI by
 > [Gentleman Programming](https://github.com/Gentleman-Programming), MIT
@@ -68,43 +86,18 @@ staged independence plan.
 
 ## Features
 
-- **Native desktop base** — the Gentle Shell GPUI workspace: agent tabs
-  talking to a `gentle-shell --mode rpc` process, tiling panes, files, Git,
-  terminals and an in-app browser.
-- **Waifu overlay** — a floating, always-on-top, click-through window with
-  idle / listening / speaking states and periodic blinking; the mouth moves
-  with the speech envelope of the synthesized audio.
-- **Push-to-talk (`SUPER+Z`)** — a global hotkey registered through the
-  freedesktop GlobalShortcuts portal (Wayland) with an X11 grab fallback;
-  hold to record, release to transcribe. Where the session has no portal
-  backend, a compositor bind can call `nova --talk` instead (see below).
-- **Local voice** — speech to text through `voxtype` (sherpa-onnx) and text to
-  speech through Kokoro ONNX with espeak-ng phonemes; opt-out with
-  `NOVA_VOICE=0`.
-- **Remote speech when configured** — with `ELEVENLABS_API_KEY` in the app's
-  environment, replies are spoken by ElevenLabs (`NOVA_ELV_VOICE`,
-  `NOVA_ELV_MODEL`) and the mouth follows the returned audio; a failed call
-  falls back to Kokoro and says why on the console. Without a key nothing
-  changes: Kokoro speaks.
-- **Voice round tools** — every `SUPER+Z` round tells the model the current
-  local date and time, and offers it two keyless tools: `get_weather`
-  (Open-Meteo, for the city in `NOVA_WEATHER_CITY`: now, feels-like, wind and
-  the next three days) and `web_search` (DuckDuckGo: the titles, links and
-  snippets of the top five results). The tool loop is bounded to four model
-  calls, each HTTP call is capped at ten seconds, and a failed call reaches
-  the model as a sentence it can say out loud.
-- **Multi-provider LLM** — a strict TOML config
-  (`~/.config/nova/config.toml`, honoring `XDG_CONFIG_HOME`) mirroring the
-  original Ana layout (`default_provider`, `[providers.NAME]`, `api_style`
-  chat/anthropic, keys only from environment variables), streamed with SSE.
-  The assistant's personality is a configurable `system_prompt` in the same
-  TOML (a minimal Spanish placeholder, meant to be developed further).
-- **Shared conversation** — voice turns share the session history (built with
-  the same compaction the session uses, and prompt-cache-friendly: fixed
-  system prompt first, append-only history) and are injected into the
-  transcript of the Nova window.
+|  | Feature | What it does |
+| --- | :--- | --- |
+| 🪟 | **Native desktop base** | The Gentle Shell GPUI workspace: agent tabs talking to a `gentle-shell --mode rpc` process, tiling panes, files, Git, terminals and an in-app browser |
+| 🌸 | **Waifu overlay** | A floating, always-on-top, click-through window with idle / listening / speaking states and periodic blinking; the mouth moves with the speech envelope of the synthesized audio |
+| 🎙️ | **Push-to-talk (`SUPER+Z`)** | A global hotkey through the freedesktop GlobalShortcuts portal (Wayland) with an X11 grab fallback; hold to record, release to transcribe |
+| 🗣️ | **Local voice** | Speech to text through `voxtype` (sherpa-onnx) and text to speech through Kokoro ONNX with espeak-ng phonemes; opt-out with `NOVA_VOICE=0` |
+| ☁️ | **Remote speech (optional)** | With `ELEVENLABS_API_KEY`, replies are spoken by ElevenLabs and the mouth follows the returned audio; a failed call falls back to Kokoro |
+| 🌦️ | **Voice round tools** | `get_weather` (Open-Meteo) and `web_search` (DuckDuckGo) — both keyless; the tool loop is bounded to four model calls |
+| 🧩 | **Multi-provider LLM** | A strict TOML config (`~/.config/nova/config.toml`) mirroring the original Ana layout, streamed with SSE |
+| 💬 | **Shared conversation** | Voice turns share the session history and are injected into the transcript of the Nova window |
 
-## The voice hotkey
+### The voice hotkey
 
 Hold `SUPER+Z` to record and release to transcribe, where the session delivers
 key releases: the GlobalShortcuts portal does, and so does the X11 key grab.
@@ -123,87 +116,34 @@ toggle. Both triggers drive the same state machine, so only one recording runs
 at a time and a toggle that arrives while a round is transcribing or speaking
 is dropped, exactly like a second press.
 
-## Runtime requirements
+## Quick start
 
-To build: a Rust toolchain (edition 2024) and the usual GPUI/Linux system
-libraries (wayland, xkbcommon, WebKitGTK 4.1, fontconfig, Vulkan).
+```bash
+# 1. Get Nova
+git clone https://github.com/Lagger-craft/Nova.git && cd Nova
 
-The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
+# 2. Build (see Installing by distribution for system packages)
+cargo build --release
 
-| Program | Used for | Note |
-| --- | --- | --- |
-| `pw-record` or `arecord` | microphone capture (16 kHz mono WAV) | PipeWire preferred, ALSA fallback |
-| `pactl` | detect the default microphone | absent: `NOVA_MIC_DEVICE` is required |
-| `voxtype` | speech to text (sherpa-onnx) | AUR: `voxtype` |
-| `paplay` / `aplay` | audio playback | PipeWire / ALSA fallback |
-| `espeak-ng` | phonemes for Kokoro (library + data) | `NOVA_ESPEAK_LIBRARY` / `NOVA_ESPEAK_DATA` override the paths |
-| `mpv` | music the assistant plays | absent: it says it cannot play |
-| `yt-dlp` | resolves a music search for `mpv` | not needed for a fixed playlist URL |
+# 3. Run
+cargo run -p nova -- [FOLDER]    # -p "!cmd" runs a shell command at startup
+cargo run -p nova -- --talk      # toggle the running app's voice recording
+```
 
-It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
-(`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
-`NOVA_VOICE=0` to run without any of the programs above.
-
-Reply speech can come from ElevenLabs instead: export
-`ELEVENLABS_API_KEY` where the app's environment is set (the same
-`~/.config/nova/api.env` the wrapper sources) and it speaks every reply, with
-`NOVA_ELV_VOICE` (default `EXAVITQu4vr4xnSDxMaL`) and `NOVA_ELV_MODEL`
-(default `eleven_multilingual_v2`) picking the voice and model. The key only
-needs the **Text to Speech** permission — Nova never lists voices, so the
-voice id is configuration. Kokoro stays installed as the fallback: without a
-key, or when an ElevenLabs call fails, the same reply is spoken locally and
-the failure is printed (`nova: elevenlabs speech failed (…); using kokoro`).
-No `ffmpeg` is needed either way: ElevenLabs answers raw 22.05 kHz PCM that
-the app wraps as a WAV itself.
-
-Weather questions need a city: set `NOVA_WEATHER_CITY` where the app's own
-environment is set, for example `NOVA_WEATHER_CITY="Santiago de Chile"`. It is
-geocoded with Open-Meteo's keyless geocoding API, and without it the assistant
-says it has no location instead of guessing one. Neither the weather nor the
-search needs an API key.
-
-The assistant also plays music, with `mpv` installed and `yt-dlp` for YouTube:
-music on disk comes first — `play_music` looks in the local folder
-(`NOVA_MUSIC_LOCAL_DIR`, defaulting to `/mnt/externo/music`) and plays the file
-whose name covers the request best (the whole request or one strong word of
-it, since a spoken title arrives mangled), while a request with no track words
-at all like "pon mi música" picks a track from that folder; with no resemblance
-at all the words go to YouTube and `yt-dlp` plays the top result.
-`NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
-playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
-track. Playlist URLs are opened as whole playlists, not as the single video
-they start with: a YouTube radio mix (`…&list=RD…&start_radio=1`) becomes a
-queue the assistant can skip through. Every player starts at 55 % of its own
-volume; `NOVA_MUSIC_VOLUME` (0–130) changes that starting point for new
-players. "Subí el volumen", "ponela al 40 %" and "silenciá la música" move
-that player's own volume (0–130, in steps of 15) or mute it; the app prepares
-and speaks the percentage that really ended up set, and it never touches the
-system volume. One detached `mpv` serves the whole session on
-`$XDG_RUNTIME_DIR/nova-mpv.sock`. `play_music` decides by itself and chains
-its alternatives instead of stopping at a missing tool: local or `yt-dlp`
-first, then the query's YouTube search opened in the default browser, then
-gentle-stream background music, and only when every path is down the
-emergency sentence that tells the model to inform the user and wait rather
-than retrying; with nothing playing a volume command answers that instead
-of starting a player of its own. Every attempt still records one history
-outcome, with `failed` only for that final emergency. The assistant's
-guidance keeps it autonomous and asks the user only to install software
-(`mpv`, `yt-dlp`, `sudo`/`xbps`), for high-risk or unknown actions (non-music
-URLs, unknown apps, system configuration changes), or in that emergency; with
-a playlist nobody configured it says so instead of pretending to play
-something.
-
-Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
-(the bundle's license forbids redistributing the original files).
+Requirements: a Rust toolchain (edition 2024), the GPUI/Linux system
+libraries, and [Gentle Shell](docs/install.md#requirements) on your `PATH`
+(Nova launches `gentle-shell --mode rpc` under the hood).
 
 ## Installing by distribution
 
 Full build requirements are listed in [docs/install.md](docs/install.md).
 Pick your distribution:
 
-- [Arch-based](#arch-based-arch-manjaro-cachyos)
-- [Void Linux](#void-linux)
-- [NixOS](#nixos)
+|  | Distribution | One-liner |
+| --- | --- | --- |
+| 🤖 | [Arch-based](#arch-based-arch-manjaro-cachyos) | `sudo pacman -S …` or the AUR |
+| 🌱 | [Void Linux](#void-linux) | `sudo xbps-install -S …` |
+| ❄️ | [NixOS](#nixos) | `nix run /path/to/Nova` — a `flake.nix` ships in the repo |
 
 ### Arch-based (Arch, Manjaro, CachyOS)
 
@@ -260,6 +200,95 @@ environment.systemPackages = [ inputs.nova.packages.x86_64-linux.default ];
 For development (`nix develop` gives you Rust, Node.js and every runtime
 library on `LD_LIBRARY_PATH`), the system-flake integration and the packaging
 gotchas, see [docs/nixos.md](docs/nixos.md).
+
+## Runtime requirements
+
+To build: a Rust toolchain (edition 2024) and the usual GPUI/Linux system
+libraries (wayland, xkbcommon, WebKitGTK 4.1, fontconfig, Vulkan).
+
+The voice pipeline (Linux, Wayland/PipeWire) needs these programs on `PATH`:
+
+| Program | Used for | Note |
+| --- | --- | --- |
+| `pw-record` or `arecord` | microphone capture (16 kHz mono WAV) | PipeWire preferred, ALSA fallback |
+| `pactl` | detect the default microphone | absent: `NOVA_MIC_DEVICE` is required |
+| `voxtype` | speech to text (sherpa-onnx) | AUR: `voxtype` |
+| `paplay` / `aplay` | audio playback | PipeWire / ALSA fallback |
+| `espeak-ng` | phonemes for Kokoro (library + data) | `NOVA_ESPEAK_LIBRARY` / `NOVA_ESPEAK_DATA` override the paths |
+| `mpv` | music the assistant plays | absent: it says it cannot play |
+| `yt-dlp` | resolves a music search for `mpv` | not needed for a fixed playlist URL |
+
+It also needs the Kokoro ONNX model at `~/.local/share/kokoro/`
+(`NOVA_KOKORO_DIR` overrides it). The whole voice pipeline is optional: set
+`NOVA_VOICE=0` to run without any of the programs above.
+
+<details>
+<summary><b>☁️ Remote speech with ElevenLabs (optional)</b></summary>
+
+Export `ELEVENLABS_API_KEY` where the app's environment is set (the same
+`~/.config/nova/api.env` the wrapper sources) and it speaks every reply, with
+`NOVA_ELV_VOICE` (default `EXAVITQu4vr4xnSDxMaL`) and `NOVA_ELV_MODEL`
+(default `eleven_multilingual_v2`) picking the voice and model. The key only
+needs the **Text to Speech** permission — Nova never lists voices, so the
+voice id is configuration. Kokoro stays installed as the fallback: without a
+key, or when an ElevenLabs call fails, the same reply is spoken locally and
+the failure is printed (`nova: elevenlabs speech failed (…); using kokoro`).
+No `ffmpeg` is needed either way: ElevenLabs answers raw 22.05 kHz PCM that
+the app wraps as a WAV itself.
+
+</details>
+
+<details>
+<summary><b>🌦️ Weather</b></summary>
+
+Weather questions need a city: set `NOVA_WEATHER_CITY` where the app's own
+environment is set, for example `NOVA_WEATHER_CITY="Santiago de Chile"`. It is
+geocoded with Open-Meteo's keyless geocoding API, and without it the assistant
+says it has no location instead of guessing one. Neither the weather nor the
+search needs an API key.
+
+</details>
+
+<details>
+<summary><b>🎵 Music</b></summary>
+
+The assistant plays music with `mpv` installed and `yt-dlp` for YouTube.
+Music on disk comes first — `play_music` looks in the local folder
+(`NOVA_MUSIC_LOCAL_DIR`, defaulting to `/mnt/externo/music`) and plays the
+file whose name covers the request best (the whole request or one strong word
+of it, since a spoken title arrives mangled), while a request with no track
+words at all like "pon mi música" picks a track from that folder; with no
+resemblance at all the words go to YouTube and `yt-dlp` plays the top result.
+`NOVA_MUSIC_PLAYLIST` (same place as the other settings) holds a fixed
+playlist URL to put on, and "pará la música" / "siguiente" stop it or skip a
+track. Playlist URLs are opened as whole playlists, not as the single video
+they start with: a YouTube radio mix (`…&list=RD…&start_radio=1`) becomes a
+queue the assistant can skip through.
+
+Every player starts at 55 % of its own volume; `NOVA_MUSIC_VOLUME` (0–130)
+changes that starting point for new players. "Subí el volumen", "ponela al
+40 %" and "silenciá la música" move that player's own volume (0–130, in steps
+of 15) or mute it; the app prepares and speaks the percentage that really
+ended up set, and it never touches the system volume. One detached `mpv`
+serves the whole session on `$XDG_RUNTIME_DIR/nova-mpv.sock`.
+
+`play_music` decides by itself and chains its alternatives instead of
+stopping at a missing tool: local or `yt-dlp` first, then the query's YouTube
+search opened in the default browser, then gentle-stream background music,
+and only when every path is down the emergency sentence that tells the model
+to inform the user and wait rather than retrying; with nothing playing a
+volume command answers that instead of starting a player of its own. Every
+attempt still records one history outcome, with `failed` only for that final
+emergency. The assistant's guidance keeps it autonomous and asks the user
+only to install software (`mpv`, `yt-dlp`, `sudo`/`xbps`), for high-risk or
+unknown actions (non-music URLs, unknown apps, system configuration changes),
+or in that emergency; with a playlist nobody configured it says so instead of
+pretending to play something.
+
+</details>
+
+Waifu art lives outside the repository at `~/.local/share/nova/waifu/`
+(the bundle's license forbids redistributing the original files).
 
 ## Building and running
 

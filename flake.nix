@@ -45,6 +45,10 @@
           libpulseaudio
           libGL
           onnxruntime
+          # Voice: Kokoro dlopens libespeak-ng.so.1 at runtime
+          # (crates/app/src/features/voice/espeak.rs); without it on the
+          # wrapper's LD_LIBRARY_PATH every local reply fails phonemization.
+          espeak-ng
         ];
 
         # Keep in lockstep with Cargo.toml (edition 2024 needs >= 1.85).
@@ -168,6 +172,14 @@
             # Locale checks: node scripts/check-locales.mjs
             pkgs.nodejs
             pkgs.pkg-config
+            # dev -dev libraries the desktop build links through pkg-config
+            # (glib-sys, gobject-sys, gtk3-sys, webkit2gtk-sys…).
+            pkgs.glib
+            pkgs.gtk3
+            pkgs.webkitgtk_4_1
+            pkgs.openssl
+            pkgs.gst_all_1.gstreamer
+            pkgs.gst_all_1.gst-plugins-base
           ]
           ++ runtimeLibs;
 
